@@ -49,6 +49,22 @@ urlpatterns = [
     # External integrations
     # ============================================================================
     path('orders/kiosk-import', views.kiosk_order_import_view, name='kiosk-import'),
+
+    # Bins
+    path('bins', views.bins_overview_view, name='bins'),
+    path('bins/stats', views.bins_stats_view, name='bins-stats'),
+    path('bins/admit', views.bins_admit_view, name='bins-admit'),
+    path('orders/<int:order_id>/assign-bin', views.assign_bin_view, name='assign-bin'),
+    path('orders/<int:order_id>/release-bin', views.release_bin_view, name='release-bin'),
+
+    # Special items / production
+    path('production', views.production_list_view, name='production'),
+    path('production/stats', views.production_stats_view, name='production-stats'),
+    path('production/send', views.send_to_production_view, name='send-to-production'),
+    path('production/<int:job_id>/ready', views.production_mark_ready_view, name='production-ready'),
+    path('production/<int:job_id>/stage', views.production_update_stage_view, name='production-stage'),
+    path('orders/<int:order_id>/ship-without-production',
+         views.ship_without_production_view, name='ship-without-production'),
     
     # ============================================================================
     # Out of Stock

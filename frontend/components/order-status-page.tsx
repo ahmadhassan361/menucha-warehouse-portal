@@ -13,6 +13,7 @@ import { Progress } from "@/components/ui/progress"
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { orderStatusService, OrderStatus } from "@/services/order-status.service"
 import { SplitOrderDialog } from "@/components/split-order-dialog"
+import { BinBadge } from "@/components/bin-badge"
 import { toast } from "sonner"
 import { BookBindingBadge } from "@/components/book-binding-badge"
 
@@ -333,7 +334,11 @@ export function OrderStatusPage() {
                 <div className="flex flex-col gap-3">
                   {/* Order Number and Expand Button Row */}
                   <div className="flex items-center justify-between gap-2">
-                    <CardTitle className="text-lg">Order #{order.number}</CardTitle>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CardTitle className="text-lg">Order #{order.number}</CardTitle>
+                      {/* Where the picked goods are sitting */}
+                      <BinBadge label={order.bin_label} kind={order.bin_kind} />
+                    </div>
                     <Button
                       onClick={() => toggleOrderExpand(order.id)}
                       variant="ghost"

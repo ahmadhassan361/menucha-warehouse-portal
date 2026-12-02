@@ -224,3 +224,10 @@ SPECTACULAR_SETTINGS = {
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
 }
+
+# ── Bin picking ───────────────────────────────────────────────────────────────
+# Units a shared bin holds. Orders larger than this get a carton of their own
+# instead of sharing. Tunable without a migration if the floor says otherwise.
+BIN_CAPACITY_UNITS = config('BIN_CAPACITY_UNITS', default=10, cast=int)
+# Size of the reusable shared-bin pool — the hard limit on orders on the floor.
+SHARED_BIN_COUNT = config('SHARED_BIN_COUNT', default=40, cast=int)

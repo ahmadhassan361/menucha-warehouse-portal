@@ -5,6 +5,8 @@ import { Search, RefreshCw, Plus, AlertCircle, Loader2, X, ChevronDown, ChevronU
 import { NotInStockDialog } from "@/components/not-in-stock-dialog"
 import { ReportItemIssueDialog } from "@/components/report-item-issue-dialog"
 import { BookBindingBadge, type BookBindingDetail } from "@/components/book-binding-badge"
+import { StoreStockBadge } from "@/components/store-stock-badge"
+import { PickAllocationDialog, type PickAllocation } from "@/components/pick-allocation-dialog"
 import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -31,6 +33,7 @@ interface PickListItem {
   book_binding?: boolean
   book_binding_qty?: number
   book_binding_details?: BookBindingDetail[]
+  store_quantity_available?: number
 }
 
 export function PickListPage() {
@@ -56,6 +59,10 @@ export function PickListPage() {
   })
   const [lastSyncTime, setLastSyncTime] = useState<Date | null>(null)
   const [pickQuantities, setPickQuantities] = useState<Record<string, number>>({})
+  // Where the last pick has to be put down — shown straight after picking
+  const [allocations, setAllocations] = useState<PickAllocation[]>([])
+  const [allocationSku, setAllocationSku] = useState("")
+  const [allocationOpen, setAllocationOpen] = useState(false)
   const [notInStockDialogOpen, setNotInStockDialogOpen] = useState(false)
   const [reportIssueDialogOpen, setReportIssueDialogOpen] = useState(false)
   const [selectedSku, setSelectedSku] = useState("")
@@ -175,16 +182,29 @@ export function PickListPage() {
       )
     )
     
-    toast.success('Item picked')
-    
-    // Call API in background
     try {
-      await pickListService.pickItems(sku, 1)
+      const result = await pickListService.pickItems(sku, 1)
+      showAllocations(sku, result?.allocations)
     } catch (error: any) {
       console.error('Failed to pick item:', error)
       toast.error('Failed to save: ' + (error.response?.data?.message || error.message))
       // Revert on error
       await loadPickList()
+    }
+  }
+
+  /**
+   * A pick is split across orders FIFO, so the picker has to be told which bin
+   * each part goes in. Falling back to a toast keeps picking working if the
+   * server sends nothing back.
+   */
+  const showAllocations = (sku: string, allocations?: PickAllocation[]) => {
+    if (allocations && allocations.length > 0) {
+      setAllocationSku(sku)
+      setAllocations(allocations)
+      setAllocationOpen(true)
+    } else {
+      toast.success('Item picked')
     }
   }
 
@@ -212,11 +232,10 @@ export function PickListPage() {
       )
       
       setPickQuantities((prev) => ({ ...prev, [sku]: 0 }))
-      toast.success(`${quantity} items picked`)
-      
-      // Call API in background
+
       try {
-        await pickListService.pickItems(sku, quantity)
+        const result = await pickListService.pickItems(sku, quantity)
+        showAllocations(sku, result?.allocations)
       } catch (error: any) {
         console.error('Failed to pick items:', error)
         toast.error('Failed to save: ' + (error.response?.data?.message || error.message))
@@ -634,6 +653,11 @@ export function PickListPage() {
                               {item.open_issue_count} info issue{item.open_issue_count === 1 ? '' : 's'} reported
                             </Badge>
                           )}
+                          <StoreStockBadge
+                            className="mt-2"
+                            quantity={item.store_quantity_available}
+                            needed={item.remaining}
+                          />
                           <p className="text-sm text-muted-foreground mt-1">SKU: {item.sku}</p>
                           {item.vendor_name && (
                             <p className="text-xs text-muted-foreground">Vendor: {item.vendor_name}</p>
@@ -776,6 +800,11 @@ export function PickListPage() {
                               {item.open_issue_count} info issue{item.open_issue_count === 1 ? '' : 's'} reported
                             </Badge>
                           )}
+                          <StoreStockBadge
+                            className="mt-2"
+                            quantity={item.store_quantity_available}
+                            needed={item.remaining}
+                          />
                           <p className="text-sm text-muted-foreground mt-1">SKU: {item.sku}</p>
                           {item.vendor_name && (
                             <p className="text-xs text-muted-foreground">Vendor: {item.vendor_name}</p>
@@ -916,6 +945,16 @@ export function PickListPage() {
           </div>
         )}
       </div>
+
+      <PickAllocationDialog
+        open={allocationOpen}
+        onOpenChange={(open) => {
+          setAllocationOpen(open)
+          if (!open) loadPickList()
+        }}
+        sku={allocationSku}
+        allocations={allocations}
+      />
 
       <NotInStockDialog
         open={notInStockDialogOpen}

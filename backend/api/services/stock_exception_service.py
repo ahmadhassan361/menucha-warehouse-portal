@@ -180,6 +180,9 @@ class StockExceptionService:
             items_updated = 0
             items_skipped = 0
             orders_to_revert = set()
+            # Collected as we go: the queryset filters on qty_short > 0, so it
+            # matches nothing once the loop has reset it
+            orders_touched = set()
             skipped_batches = []
             
             for item in affected_items:
@@ -203,6 +206,7 @@ class StockExceptionService:
                 item.qty_short = 0
                 item.save(update_fields=['qty_short', 'updated_at'])
                 items_updated += 1
+                orders_touched.add(item.order)
                 
                 # If order was in ready_to_pack, it needs to go back to picking
                 # because this item is now available and needs to be picked
@@ -224,6 +228,13 @@ class StockExceptionService:
                     f"because SKU {sku} is back in stock"
                 )
             
+            # Units just came back onto these orders, so what their bins have to
+            # hold has grown. Orders with no bin may now be placeable too.
+            from .bin_service import BinService
+            for order in orders_touched:
+                BinService.resync_slots(order)
+            BinService.admit_orders(user=user)
+
             # Mark exception as resolved
             exception.resolved = True
             exception.notes = f"{exception.notes}\nResolved by {user.username} - {items_updated} order items restored to pick list".strip()

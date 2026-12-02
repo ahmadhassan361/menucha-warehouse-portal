@@ -10,6 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Dialog, DialogContent } from "@/components/ui/dialog"
 import { pickedItemsService, PickedItem } from "@/services/picked-items.service"
 import { BookBindingBadge } from "@/components/book-binding-badge"
+import { BinBadge } from "@/components/bin-badge"
 import { toast } from "sonner"
 
 export function PickedItemsPage() {
@@ -325,6 +326,7 @@ export function PickedItemsPage() {
                     </div>
                     <div>
                       <span className="font-medium">Order:</span> #{item.order_number}
+                      <BinBadge className="ml-2" label={item.bin_label} kind={item.bin_kind} />
                     </div>
                     <div>
                       <span className="font-medium">Customer:</span> {item.customer_name}
@@ -410,6 +412,7 @@ export function PickedItemsPage() {
                     </div>
                     <div className="text-muted-foreground">
                       <span className="font-medium">Order:</span> #{item.order_number}
+                      <BinBadge className="ml-2" label={item.bin_label} kind={item.bin_kind} />
                     </div>
                     <div className="text-muted-foreground">
                       <span className="font-medium">Customer:</span> {item.customer_name}

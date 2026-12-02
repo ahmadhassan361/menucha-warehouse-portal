@@ -20,6 +20,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { ordersService } from "@/services/orders.service"
 import { toast } from "sonner"
 import { BookBindingBadge } from "@/components/book-binding-badge"
+import { BinBadge } from "@/components/bin-badge"
 
 interface OrderItem {
   sku: string
@@ -47,6 +48,8 @@ interface ReadyOrder {
   items?: OrderItem[]
   items_count?: number
   notes?: string
+  bin_label?: string | null
+  bin_kind?: 'shared' | 'carton' | null
 }
 
 export function ReadyToPackPage() {
@@ -205,6 +208,8 @@ export function ReadyToPackPage() {
                   <div className="flex-1">
                     <div className="flex items-center gap-2 mb-2 flex-wrap">
                       <h3 className="text-lg font-bold text-foreground">#{order.number}</h3>
+                      {/* Which bin the packer should go to */}
+                      <BinBadge label={order.bin_label} kind={order.bin_kind} />
                       {order.total_shipments > 1 && (
                         <Badge variant="secondary" className="bg-purple-100 text-purple-700 border-purple-300 text-xs">
                           📦 Shipment {order.current_shipment} of {order.total_shipments}

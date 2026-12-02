@@ -95,13 +95,16 @@ class OrderSerializer(serializers.ModelSerializer):
     """Serializer for Order model"""
     items = OrderItemSerializer(many=True, read_only=True)
     items_count = serializers.SerializerMethodField()
-    
+    # Bin the packer should go to for this order
+    bin_label = serializers.CharField(source='current_bin.label', read_only=True, default=None)
+    bin_kind = serializers.CharField(source='current_bin.kind', read_only=True, default=None)
+
     class Meta:
         model = Order
         fields = [
             'id', 'external_order_id', 'number', 'customer_name', 
             'status', 'ready_to_pack', 'packed_at', 'packed_by',
-            'total_shipments', 'current_shipment',
+            'total_shipments', 'current_shipment', 'bin_label', 'bin_kind',
             'items', 'items_count', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -113,12 +116,16 @@ class OrderSerializer(serializers.ModelSerializer):
 class OrderListSerializer(serializers.ModelSerializer):
     """Simplified serializer for listing orders"""
     items_count = serializers.SerializerMethodField()
-    
+    # Bin the packer should go to for this order
+    bin_label = serializers.CharField(source='current_bin.label', read_only=True, default=None)
+    bin_kind = serializers.CharField(source='current_bin.kind', read_only=True, default=None)
+
     class Meta:
         model = Order
         fields = [
             'id', 'external_order_id', 'number', 'customer_name', 
             'status', 'ready_to_pack', 'total_shipments', 'current_shipment',
+            'bin_label', 'bin_kind',
             'items_count', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -398,3 +405,92 @@ class SplitOrderSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError("At least one item must be assigned")
         return value
+
+
+class BinOrderSerializer(serializers.Serializer):
+    """One order sitting in a bin"""
+    order_id = serializers.IntegerField()
+    order_number = serializers.CharField()
+    customer_name = serializers.CharField()
+    slots = serializers.IntegerField()
+    status = serializers.CharField()
+    ready_to_pack = serializers.BooleanField()
+
+
+class BinOverviewSerializer(serializers.Serializer):
+    """A bin and everything currently in it"""
+    id = serializers.IntegerField()
+    label = serializers.CharField()
+    kind = serializers.CharField()
+    capacity = serializers.IntegerField()
+    used = serializers.IntegerField()
+    free = serializers.IntegerField()
+    orders = BinOrderSerializer(many=True)
+
+
+class BinStatsSerializer(serializers.Serializer):
+    """Floor capacity at a glance"""
+    shared_bins = serializers.IntegerField()
+    capacity_units = serializers.IntegerField()
+    used_units = serializers.IntegerField()
+    free_units = serializers.IntegerField()
+    orders_on_floor = serializers.IntegerField()
+    orders_waiting = serializers.IntegerField()
+    cartons_open = serializers.IntegerField()
+
+
+class ProductionJobSerializer(serializers.Serializer):
+    """A special item being made"""
+    id = serializers.IntegerField()
+    kind = serializers.CharField()
+    kind_display = serializers.CharField()
+    stage = serializers.CharField()
+    stage_display = serializers.CharField()
+    qty = serializers.IntegerField()
+    instructions = serializers.CharField(allow_blank=True)
+    notes = serializers.CharField(allow_blank=True)
+    due_date = serializers.DateField(allow_null=True)
+    days_waiting = serializers.IntegerField()
+    created_at = serializers.DateTimeField()
+    ready_at = serializers.DateTimeField(allow_null=True)
+    created_by = serializers.CharField(allow_null=True)
+    order_id = serializers.IntegerField()
+    order_number = serializers.CharField()
+    customer_name = serializers.CharField()
+    order_status = serializers.CharField()
+    bin_label = serializers.CharField(allow_null=True)
+    item_id = serializers.IntegerField()
+    sku = serializers.CharField()
+    title = serializers.CharField()
+    image_url = serializers.CharField(allow_null=True)
+    category = serializers.CharField()
+    blocking_only = serializers.BooleanField()
+
+
+class ProductionStatsSerializer(serializers.Serializer):
+    open_jobs = serializers.IntegerField()
+    waiting = serializers.IntegerField()
+    in_progress = serializers.IntegerField()
+    ready_today = serializers.IntegerField()
+    stamps = serializers.IntegerField()
+    engraving = serializers.IntegerField()
+    binding = serializers.IntegerField()
+    other = serializers.IntegerField()
+    orders_held = serializers.IntegerField()
+
+
+class SendToProductionSerializer(serializers.Serializer):
+    item_id = serializers.IntegerField()
+    qty = serializers.IntegerField(required=False, min_value=1)
+    kind = serializers.ChoiceField(
+        choices=['stamp', 'engraving', 'binding', 'other'], required=False
+    )
+    instructions = serializers.CharField(required=False, allow_blank=True)
+    notes = serializers.CharField(required=False, allow_blank=True)
+
+
+class ProductionStageSerializer(serializers.Serializer):
+    stage = serializers.ChoiceField(
+        choices=['waiting', 'in_progress', 'ready', 'cancelled']
+    )
+    notes = serializers.CharField(required=False, allow_blank=True)

@@ -32,10 +32,32 @@ def sync_orders_task():
         
         if success:
             logger.info(f"Scheduled sync completed successfully: {message}")
+
+            # New orders just landed. Open production jobs first so made-to-order
+            # lines never reach the pick list, then fill any bin space.
+            from .services import BinService, ProductionService
+            production = ProductionService.auto_open_jobs()
+            # The sync rewrites quantities on existing orders, so reservations
+            # have to be corrected before any new order is placed against them
+            reconciled = BinService.reconcile()
+            admission = BinService.admit_orders()
+            if reconciled['corrected'] or reconciled['orphans_cleared']:
+                logger.info(
+                    f"Bin reconcile after sync: {reconciled['corrected']} corrected, "
+                    f"{reconciled['orphans_cleared']} orphans cleared"
+                )
+            if production['opened']:
+                logger.info(f"Opened {production['opened']} production jobs after sync")
+            if admission['admitted']:
+                logger.info(f"Admitted {admission['admitted']} orders to the floor after sync")
+
             return {
                 'status': 'success',
                 'message': message,
-                'stats': stats
+                'stats': stats,
+                'bins': admission,
+                'bin_reconcile': reconciled,
+                'production': production,
             }
         else:
             logger.error(f"Scheduled sync failed: {message}")

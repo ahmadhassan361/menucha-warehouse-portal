@@ -40,6 +40,9 @@ export interface OrderStatus {
   updated_at: string;
   customer_message: string;
   email_sent: boolean;
+  /** Bin holding this order's picked goods, null when it is not on the floor */
+  bin_label?: string | null;
+  bin_kind?: 'shared' | 'carton' | null;
   items: OrderItemStatus[];
   progress: OrderProgress;
 }

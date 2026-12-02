@@ -7,6 +7,9 @@ export interface PickedItem {
   order_id: number;
   order_number: string;
   customer_name: string;
+  /** Bin holding this order's picked goods */
+  bin_label?: string | null;
+  bin_kind?: 'shared' | 'carton' | null;
   sku: string;
   title: string;
   category: string;

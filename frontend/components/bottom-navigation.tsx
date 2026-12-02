@@ -1,6 +1,6 @@
 "use client"
 
-import { Package, ClipboardCheck, FileText, CheckCircle, Archive, AlertTriangle, Flag } from "lucide-react"
+import { Package, ClipboardCheck, FileText, CheckCircle, Archive, AlertTriangle, Flag, Box, Sparkles } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface BottomNavigationProps {
@@ -37,6 +37,16 @@ export function BottomNavigation({ activeTab, onTabChange, userRole }: BottomNav
       icon: Archive,
     },
     {
+      id: "bins",
+      label: "Bins",
+      icon: Box,
+    },
+    {
+      id: "special-items",
+      label: "Special",
+      icon: Sparkles,
+    },
+    {
       id: "out-of-stock",
       label: "Out of Stock",
       icon: AlertTriangle,
@@ -50,7 +60,7 @@ export function BottomNavigation({ activeTab, onTabChange, userRole }: BottomNav
 
   return (
     <nav className="fixed bottom-0 left-0 right-0 bg-card border-t border-border">
-      <div className="flex">
+      <div className="flex overflow-x-auto">
         {tabs.map((tab) => {
           const Icon = tab.icon
           const isActive = activeTab === tab.id
@@ -61,6 +71,7 @@ export function BottomNavigation({ activeTab, onTabChange, userRole }: BottomNav
               onClick={() => onTabChange(tab.id)}
               className={cn(
                 "flex-1 flex flex-col items-center justify-center py-2 px-1 min-h-[60px] transition-colors",
+                "min-w-[64px] flex-shrink-0",
                 isActive ? "text-primary-foreground bg-primary" : "text-muted-foreground hover:text-foreground",
               )}
             >

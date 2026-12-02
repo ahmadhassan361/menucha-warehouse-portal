@@ -8,6 +8,8 @@ import { ReadyToPackPage } from "@/components/ready-to-pack-page"
 import { PackedOrdersPage } from "@/components/packed-orders-page"
 import { OutOfStockPage } from "@/components/out-of-stock-page"
 import { ItemIssuesPage } from "@/components/item-issues-page"
+import { SpecialItemsPage } from "@/components/special-items-page"
+import { BinsPage } from "@/components/bins-page"
 import { AdminPage } from "@/components/admin-page"
 import { BottomNavigation } from "@/components/bottom-navigation"
 import { ProtectedRoute } from "@/components/protected-route"
@@ -41,6 +43,10 @@ export default function HomePage() {
         return <OutOfStockPage />
       case "item-issues":
         return <ItemIssuesPage />
+      case "special-items":
+        return <SpecialItemsPage />
+      case "bins":
+        return <BinsPage />
       case "admin":
         // Allow all users to access admin page (staff can change password)
         return <AdminPage />

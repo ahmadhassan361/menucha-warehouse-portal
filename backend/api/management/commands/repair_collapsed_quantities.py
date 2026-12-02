@@ -121,6 +121,17 @@ class Command(BaseCommand):
                 elif not needs_qty_fix:
                     untouched += 1
 
+        # Quantities changed and some orders went back to picking. Reservations
+        # have to follow, and a demoted order with no bin would otherwise be
+        # invisible to pickers.
+        from api.services import BinService
+        reconciled = BinService.reconcile()
+        placed = BinService.admit_orders()
+        self.stdout.write(
+            f"Bins: {reconciled['corrected']} reservations corrected, "
+            f"{placed['admitted']} orders placed"
+        )
+
         if already_packed:
             self.stdout.write(self.style.WARNING(
                 '\nAlready packed - shipped short, needs a human decision:'

@@ -42,6 +42,11 @@ class Product(models.Model):
     item_type = models.CharField(max_length=50, default='product')
     store_quantity_available = models.IntegerField(default=0)
 
+    # Made to order rather than stocked — custom stamps, engraving, nameplates,
+    # binding. These are never on a shelf, so offering them to a picker only
+    # invites them being filed as out of stock.
+    is_production_item = models.BooleanField(default=False, db_index=True)
+
     # Item-level flag from the external API: this product needs book binding
     book_binding = models.BooleanField(default=False, db_index=True)
 
@@ -77,7 +82,15 @@ class Order(models.Model):
     customer_name = models.CharField(max_length=255)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='open', db_index=True)
     ready_to_pack = models.BooleanField(default=False, db_index=True)
-    
+
+    # The bin holding this order's picked goods. Also what admits the order to
+    # the pick list: an order without a bin has nowhere for its items to go, so
+    # it is not offered to pickers.
+    current_bin = models.ForeignKey(
+        'Bin', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='current_orders', db_index=True,
+    )
+
     packed_at = models.DateTimeField(null=True, blank=True)
     packed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='packed_orders')
     
@@ -115,6 +128,7 @@ class Order(models.Model):
         - Items fully picked (qty_picked == qty_ordered) are complete
         - Items with shortage (qty_short > 0) are complete IF the shortage has na_cancel=True
         - Items with remaining qty (qty_remaining > 0) are NOT complete
+        - Items with qty_in_production > 0 are NOT complete — they are still being made
         """
         # Only check items in the current shipment batch
         items = self.items.filter(shipment_batch=self.current_shipment)
@@ -123,6 +137,12 @@ class Order(models.Model):
             return False
         
         for item in items:
+            # Anything still being made holds the order back, whatever else is
+            # done. qty_remaining nets production out, so this has to be
+            # checked first or a wholly in-production line reads as complete.
+            if item.qty_in_production > 0:
+                return False
+
             # If item is fully picked, it's complete
             if item.qty_picked == item.qty_ordered:
                 continue
@@ -174,6 +194,8 @@ class OrderItem(models.Model):
     qty_ordered = models.IntegerField(validators=[MinValueValidator(1)])
     qty_picked = models.IntegerField(default=0, validators=[MinValueValidator(0)])
     qty_short = models.IntegerField(default=0, validators=[MinValueValidator(0)])
+    # Units being made rather than picked. Not a shortage: the goods are coming.
+    qty_in_production = models.IntegerField(default=0, validators=[MinValueValidator(0)])
 
     # Book binding is decided per order line, not per product: the same SKU can
     # be ordered by one customer with binding and by another without. The
@@ -204,7 +226,7 @@ class OrderItem(models.Model):
     @property
     def qty_remaining(self):
         """Calculate remaining quantity to pick"""
-        return max(0, self.qty_ordered - self.qty_picked - self.qty_short)
+        return max(0, self.qty_ordered - self.qty_picked - self.qty_short - self.qty_in_production)
     
     @property
     def is_complete(self):
@@ -541,3 +563,166 @@ class SyncLog(models.Model):
         if self.completed_at:
             return (self.completed_at - self.started_at).total_seconds()
         return None
+
+
+class Bin(models.Model):
+    """
+    A physical container on the packing floor.
+
+    Shared bins are a fixed, reusable pool that small orders are combined into,
+    so the floor never holds more than the pool can carry. Orders too big to
+    share get a carton of their own, labelled with the order number — cartons
+    are created on demand and never consume a slot from the shared pool, which
+    stops a handful of large orders from eating it.
+    """
+    SHARED = 'shared'
+    CARTON = 'carton'
+    KIND_CHOICES = [
+        (SHARED, 'Shared bin'),
+        (CARTON, 'Order carton'),
+    ]
+
+    label = models.CharField(max_length=32, unique=True, db_index=True)
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default=SHARED, db_index=True)
+    capacity = models.IntegerField(default=10, validators=[MinValueValidator(1)])
+    is_active = models.BooleanField(default=True, db_index=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'bins'
+        ordering = ['kind', 'label']
+        indexes = [
+            models.Index(fields=['kind', 'is_active']),
+        ]
+
+    def __str__(self):
+        return f"Bin {self.label}"
+
+    @property
+    def used_slots(self) -> int:
+        """Units currently reserved by orders that have not been packed yet."""
+        return self.assignments.filter(released_at__isnull=True).aggregate(
+            total=models.Sum('slots')
+        )['total'] or 0
+
+    @property
+    def free_slots(self) -> int:
+        return max(0, self.capacity - self.used_slots)
+
+
+class BinAssignment(models.Model):
+    """
+    Links an order to the bin holding its picked goods.
+
+    One row per order per shipment batch. `slots` reserves the order's whole
+    expected footprint up front rather than growing pick by pick — otherwise a
+    9-unit order could be dropped into a bin with 2 slots free and overflow it
+    several picks later. Released rows are kept as history.
+    """
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='bin_assignments')
+    bin = models.ForeignKey(Bin, on_delete=models.PROTECT, related_name='assignments')
+
+    slots = models.IntegerField(validators=[MinValueValidator(1)])
+    shipment_batch = models.IntegerField(default=1)
+
+    assigned_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    assigned_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, related_name='bin_assignments'
+    )
+    released_at = models.DateTimeField(null=True, blank=True, db_index=True)
+
+    class Meta:
+        db_table = 'bin_assignments'
+        ordering = ['-assigned_at']
+        constraints = [
+            # An order can only be sitting in one bin at a time
+            models.UniqueConstraint(
+                fields=['order'],
+                condition=models.Q(released_at__isnull=True),
+                name='one_active_bin_per_order',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['bin', 'released_at']),
+        ]
+
+    def __str__(self):
+        state = 'released' if self.released_at else 'active'
+        return f"Order #{self.order.number} -> {self.bin.label} ({state})"
+
+
+class ProductionJob(models.Model):
+    """
+    An item being made rather than picked — a custom stamp, an engraving, a
+    binding job.
+
+    These were previously recorded as out-of-stock because that was the only
+    disposition a picker had, which both corrupted shortage reporting and got
+    real orders cancelled. A production job says the opposite: the goods are
+    coming, nobody should go looking for them on a shelf, and the order waits.
+    """
+    STAMP = 'stamp'
+    ENGRAVING = 'engraving'
+    BINDING = 'binding'
+    OTHER = 'other'
+    KIND_CHOICES = [
+        (STAMP, 'Custom Stamp'),
+        (ENGRAVING, 'Engraving / Nameplate'),
+        (BINDING, 'Book Binding'),
+        (OTHER, 'Other Special Item'),
+    ]
+
+    WAITING = 'waiting'
+    IN_PROGRESS = 'in_progress'
+    READY = 'ready'
+    CANCELLED = 'cancelled'
+    STAGE_CHOICES = [
+        (WAITING, 'Waiting to Start'),
+        (IN_PROGRESS, 'In Production'),
+        (READY, 'Ready'),
+        (CANCELLED, 'Cancelled'),
+    ]
+
+    order_item = models.ForeignKey(OrderItem, on_delete=models.CASCADE, related_name='production_jobs')
+    qty = models.IntegerField(validators=[MinValueValidator(1)])
+    kind = models.CharField(max_length=20, choices=KIND_CHOICES, default=OTHER, db_index=True)
+    stage = models.CharField(max_length=20, choices=STAGE_CHOICES, default=WAITING, db_index=True)
+
+    # Free-text detail the maker needs — the wording on a stamp, the name on a
+    # plate. Seeded from the binding note when there is one.
+    instructions = models.TextField(blank=True, default='')
+    notes = models.TextField(blank=True, default='')
+    due_date = models.DateField(null=True, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+    ready_at = models.DateTimeField(null=True, blank=True)
+
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, related_name='production_jobs_created'
+    )
+    completed_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True, related_name='production_jobs_completed'
+    )
+
+    class Meta:
+        db_table = 'production_jobs'
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['stage', 'kind']),
+            models.Index(fields=['created_at']),
+        ]
+
+    def __str__(self):
+        return f"{self.get_kind_display()} x{self.qty} - {self.order_item.sku} ({self.stage})"
+
+    @property
+    def is_open(self) -> bool:
+        return self.stage in (self.WAITING, self.IN_PROGRESS)
+
+    @property
+    def days_waiting(self) -> int:
+        end = self.ready_at or timezone.now()
+        return (end - self.created_at).days

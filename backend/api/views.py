@@ -17,6 +17,7 @@ logger = logging.getLogger(__name__)
 from .models import (
     User, Product, Order, OrderItem, PickEvent,
     StockException, APIConfiguration, EmailSMSSettings, SyncLog, ItemIssue,
+    Bin, BinAssignment, ProductionJob,
 )
 from .serializers import (
     UserSerializer, UserCreateSerializer, LoginSerializer,
@@ -26,7 +27,9 @@ from .serializers import (
     PickListItemSerializer, PickActionSerializer, NotInStockActionSerializer,
     MarkPackedSerializer, SendNotificationSerializer, PickListStatsSerializer,
     SplitOrderSerializer, ItemIssueSerializer, ItemIssueCreateSerializer,
-    ItemIssueStatusSerializer
+    ItemIssueStatusSerializer, BinOverviewSerializer, BinStatsSerializer,
+    ProductionJobSerializer, ProductionStatsSerializer,
+    SendToProductionSerializer, ProductionStageSerializer
 )
 from .permissions import (
     IsAdmin, IsPicker, IsPacker, IsPickerOrPacker,
@@ -35,7 +38,7 @@ from .permissions import (
 )
 from .services import (
     OrderImportService, PickService,
-    StockExceptionService, NotificationService
+    StockExceptionService, NotificationService, BinService, ProductionService
 )
 
 
@@ -135,7 +138,8 @@ def picked_items_view(request):
         order__ready_to_pack=False,
         order__status__in=['open', 'picking']
     ).select_related(
-        'order', 
+        'order',
+        'order__current_bin',
         'product'
     ).prefetch_related(
         'pick_events__user'
@@ -195,6 +199,9 @@ def picked_items_view(request):
             'order_id': item.order.id,
             'order_number': item.order.number,
             'customer_name': item.order.customer_name,
+            # Where this item was dropped, so the packer can find it
+            'bin_label': item.order.current_bin.label if item.order.current_bin_id else None,
+            'bin_kind': item.order.current_bin.kind if item.order.current_bin_id else None,
             'sku': item.sku,
             'title': item.title,
             'category': item.category,
@@ -237,7 +244,7 @@ def pick_action_view(request):
     qty = serializer.validated_data['qty']
     notes = serializer.validated_data.get('notes', '')
     
-    success, message, affected_order_ids = PickService.pick_items(
+    success, message, affected_order_ids, allocations = PickService.pick_items(
         sku=sku,
         qty=qty,
         user=request.user,
@@ -247,7 +254,9 @@ def pick_action_view(request):
     if success:
         return Response({
             'message': message,
-            'affected_orders': affected_order_ids
+            'affected_orders': affected_order_ids,
+            # Per-order breakdown so the picker knows which bin each unit goes in
+            'allocations': allocations,
         })
     else:
         return Response(
@@ -308,8 +317,8 @@ def ready_to_pack_list_view(request):
     orders = Order.objects.filter(
         ready_to_pack=True,
         status='ready_to_pack'
-    ).prefetch_related('items').order_by('created_at')
-    
+    ).select_related('current_bin').prefetch_related('items').order_by('created_at')
+
     serializer = OrderSerializer(orders, many=True)
     return Response(serializer.data)
 
@@ -356,7 +365,11 @@ def mark_packed_view(request, order_id):
             order.packed_at = timezone.now()
             order.packed_by = request.user
             order.save(update_fields=['status', 'packed_at', 'packed_by', 'updated_at'])
-            
+
+            # Goods have left the bin — free the space and let the next order in
+            BinService.release(order, reason='packed')
+            BinService.admit_orders()
+
             logger.info(f"Order {order.number} fully packed (shipment {order.current_shipment} of {order.total_shipments})")
             
             return Response({
@@ -369,7 +382,13 @@ def mark_packed_view(request, order_id):
             order.status = 'picking'  # Back to picking for next shipment
             order.ready_to_pack = False
             order.save(update_fields=['current_shipment', 'status', 'ready_to_pack', 'updated_at'])
-            
+
+            # This shipment's goods are gone; the next batch needs its own space.
+            # Re-bin immediately so the order keeps its place at the front.
+            BinService.release(order, reason='shipment packed')
+            BinService.assign(order, user=request.user)
+            BinService.admit_orders()
+
             logger.info(
                 f"Order {order.number} shipment {current_shipment} of {order.total_shipments} packed. "
                 f"Advanced to shipment {order.current_shipment}"
@@ -994,6 +1013,11 @@ def kiosk_order_import_view(request):
                 )
                 stock_exceptions_created += 1
 
+    # Kiosk orders are placed with the customer standing there, so put them on
+    # the floor now rather than leaving them until the next sync
+    ProductionService.auto_open_jobs()
+    BinService.admit_orders()
+
     logger.info(
         "Imported kiosk order %s as Order #%s (%d item%s, %d stock exception%s, out_of_stock=%s)",
         external_order_id, order.id,
@@ -1204,9 +1228,14 @@ def revert_to_picking_view(request, order_id):
             item.save(update_fields=['qty_picked', 'updated_at'])
         
         order.save(update_fields=['status', 'ready_to_pack', 'packed_at', 'packed_by', 'updated_at'])
-        
+
+        # Back on the floor, so it needs somewhere to go again
+        bin_obj, bin_message = BinService.assign(order, user=request.user)
+
         return Response({
-            'message': f'Order {order.number} reverted to picking state'
+            'message': f'Order {order.number} reverted to picking state',
+            'bin': bin_obj.label if bin_obj else None,
+            'bin_message': bin_message,
         })
         
     except Order.DoesNotExist:
@@ -1343,7 +1372,14 @@ def change_order_state_view(request, order_id):
             order.packed_by = None
         
         order.save(update_fields=['status', 'ready_to_pack', 'packed_at', 'packed_by', 'updated_at'])
-        
+
+        # Keep bin occupancy honest when state is changed by hand
+        if new_state == 'packed':
+            BinService.release(order, reason='state set to packed')
+            BinService.admit_orders()
+        elif not order.current_bin_id:
+            BinService.assign(order, user=request.user)
+
         return Response({
             'message': f'Order {order.number} state changed to {new_state}'
         })
@@ -1557,7 +1593,7 @@ def order_status_list_view(request):
         )
     
     # Get orders with related items and pick events
-    orders = orders.prefetch_related(
+    orders = orders.select_related('current_bin').prefetch_related(
         'items__product',
         'items__pick_events__user'
     ).order_by('created_at')
@@ -1608,6 +1644,8 @@ def order_status_list_view(request):
             'updated_at': order.updated_at,
             'customer_message': order.customer_message,
             'email_sent': order.email_sent,
+            'bin_label': order.current_bin.label if order.current_bin_id else None,
+            'bin_kind': order.current_bin.kind if order.current_bin_id else None,
             'items': items_data,
             'progress': {
                 'total_items': total_items,
@@ -1718,6 +1756,10 @@ def split_order_view(request, order_id):
         order.current_shipment = 1
         order.save(update_fields=['total_shipments', 'current_shipment', 'updated_at'])
         
+        # The current shipment is a different size now, so the reservation is stale
+        BinService.resync_slots(order)
+        BinService.admit_orders(user=request.user)
+
         logger.info(
             f"Order {order.number} split into {max_batch} shipments by {request.user.username}"
         )
@@ -1765,6 +1807,10 @@ def unsplit_order_view(request, order_id):
         order.current_shipment = 1
         order.save(update_fields=['total_shipments', 'current_shipment', 'updated_at'])
         
+        # Everything is back in one shipment; the reservation has to grow to match
+        BinService.resync_slots(order)
+        BinService.admit_orders(user=request.user)
+
         logger.info(f"Order {order.number} unsplit by {request.user.username}")
         
         return Response({
@@ -1776,3 +1822,215 @@ def unsplit_order_view(request, order_id):
             {'error': 'Order not found'},
             status=status.HTTP_404_NOT_FOUND
         )
+
+
+# ============================================================================
+# Bin Views
+# ============================================================================
+
+@extend_schema(responses={200: BinOverviewSerializer(many=True)})
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def bins_overview_view(request):
+    """Every active bin and the orders sitting in it — the packer's map."""
+    return Response(BinService.get_bin_overview())
+
+
+@extend_schema(responses={200: BinStatsSerializer})
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def bins_stats_view(request):
+    """How full the floor is, and how many orders are queued behind it."""
+    return Response(BinService.get_stats())
+
+
+@extend_schema(responses={200: {'admitted': 'integer', 'skipped': 'integer'}})
+@api_view(['POST'])
+@permission_classes([IsAdminOrPicker])
+def bins_admit_view(request):
+    """
+    Pull waiting orders onto the floor until the bins are full.
+
+    Runs automatically after packing and after each order sync; this endpoint
+    is for when someone adds bins or wants to refill on demand.
+    """
+    result = BinService.admit_orders(user=request.user)
+    result.update(BinService.get_stats())
+    return Response(result)
+
+
+@extend_schema(responses={200: {'message': 'string', 'bin': 'string'}})
+@api_view(['POST'])
+@permission_classes([IsAdminOrPicker])
+def assign_bin_view(request, order_id):
+    """Put a specific order on the floor, jumping the queue."""
+    try:
+        order = Order.objects.select_related('current_bin').get(id=order_id)
+    except Order.DoesNotExist:
+        return Response({'error': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    bin_obj, message = BinService.assign(order, user=request.user)
+    if bin_obj is None:
+        return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
+
+    return Response({'message': message, 'bin': bin_obj.label, 'bin_kind': bin_obj.kind})
+
+
+@extend_schema(responses={200: {'message': 'string'}})
+@api_view(['POST'])
+@permission_classes([IsAdminOrPacker])
+def release_bin_view(request, order_id):
+    """
+    Take an order off the floor without packing it — for an order pulled for
+    a problem. Frees the space and admits whatever is next in line.
+    """
+    try:
+        order = Order.objects.select_related('current_bin').get(id=order_id)
+    except Order.DoesNotExist:
+        return Response({'error': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    released = BinService.release(order, reason='released manually')
+    BinService.admit_orders(user=request.user)
+
+    return Response({
+        'message': (f'Order {order.number} released from its bin'
+                    if released else f'Order {order.number} was not in a bin'),
+    })
+
+
+# ============================================================================
+# Production (Special Items) Views
+# ============================================================================
+
+@extend_schema(
+    parameters=[
+        OpenApiParameter('stage', str, description='waiting | in_progress | ready | cancelled'),
+        OpenApiParameter('kind', str, description='stamp | engraving | binding | other'),
+    ],
+    responses={200: ProductionJobSerializer(many=True)}
+)
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def production_list_view(request):
+    """Special items currently being made — stamps, engraving, binding."""
+    return Response(ProductionService.get_production_list(
+        stage=request.query_params.get('stage') or None,
+        kind=request.query_params.get('kind') or None,
+    ))
+
+
+@extend_schema(responses={200: ProductionStatsSerializer})
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def production_stats_view(request):
+    """Counts for the Special Items screen."""
+    return Response(ProductionService.get_stats())
+
+
+@extend_schema(
+    request=SendToProductionSerializer,
+    responses={200: {'message': 'string'}}
+)
+@api_view(['POST'])
+@permission_classes([IsAdminOrPicker])
+def send_to_production_view(request):
+    """
+    Move an order line into production instead of marking it out of stock.
+
+    Mostly a safety net: items whose product is flagged are opened
+    automatically at import, so a picker rarely sees one. This covers the
+    stragglers the catalogue rules miss.
+    """
+    serializer = SendToProductionSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    data = serializer.validated_data
+    try:
+        item = OrderItem.objects.select_related('order', 'product').get(id=data['item_id'])
+    except OrderItem.DoesNotExist:
+        return Response({'error': 'Order item not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    job, message = ProductionService.send_to_production(
+        order_item=item,
+        qty=data.get('qty'),
+        user=request.user,
+        kind=data.get('kind'),
+        instructions=data.get('instructions', ''),
+        notes=data.get('notes', ''),
+    )
+    if job is None:
+        return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
+
+    return Response({'message': message, 'job_id': job.id})
+
+
+@extend_schema(responses={200: {'message': 'string'}})
+@api_view(['POST'])
+@permission_classes([IsStaffOrAbove])
+def production_mark_ready_view(request, job_id):
+    """Production finished — the units go back on the pick list."""
+    try:
+        job = ProductionJob.objects.select_related('order_item__order').get(id=job_id)
+    except ProductionJob.DoesNotExist:
+        return Response({'error': 'Production job not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    ok, message = ProductionService.mark_ready(job, user=request.user)
+    if not ok:
+        return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({'message': message})
+
+
+@extend_schema(
+    request=ProductionStageSerializer,
+    responses={200: {'message': 'string'}}
+)
+@api_view(['POST'])
+@permission_classes([IsStaffOrAbove])
+def production_update_stage_view(request, job_id):
+    """Move a job between waiting and in-progress, or cancel it."""
+    serializer = ProductionStageSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        job = ProductionJob.objects.select_related('order_item__order').get(id=job_id)
+    except ProductionJob.DoesNotExist:
+        return Response({'error': 'Production job not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    stage = serializer.validated_data['stage']
+    notes = serializer.validated_data.get('notes', '')
+
+    if stage == ProductionJob.READY:
+        ok, message = ProductionService.mark_ready(job, user=request.user)
+    elif stage == ProductionJob.CANCELLED:
+        ok, message = ProductionService.cancel_job(job, user=request.user, notes=notes)
+    else:
+        job.stage = stage
+        if notes:
+            job.notes = notes
+        job.save(update_fields=['stage', 'notes', 'updated_at'])
+        ok, message = True, f'Job moved to {job.get_stage_display()}'
+
+    if not ok:
+        return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({'message': message})
+
+
+@extend_schema(responses={200: {'message': 'string'}})
+@api_view(['POST'])
+@permission_classes([IsStaffOrAbove])
+def ship_without_production_view(request, order_id):
+    """
+    Send the rest of the order now and let the production item follow as a
+    later shipment.
+    """
+    try:
+        order = Order.objects.prefetch_related('items').get(id=order_id)
+    except Order.DoesNotExist:
+        return Response({'error': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    ok, message = ProductionService.ship_without(order, user=request.user)
+    if not ok:
+        return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({'message': message})

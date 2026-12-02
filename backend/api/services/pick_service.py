@@ -25,6 +25,8 @@ class PickService:
         order_items = OrderItem.objects.filter(
             order__status__in=['open', 'picking'],
             order__ready_to_pack=False,
+            # Only orders that hold a bin are on the floor; the rest are queued
+            order__current_bin__isnull=False,
             shipment_batch=F('order__current_shipment')
         ).select_related('product', 'order')
 
@@ -97,7 +99,10 @@ class PickService:
             'total_items_needed': sum(item['needed'] for item in pick_list),
             'total_items_picked': sum(item['picked'] for item in pick_list),
             'total_items_remaining': sum(item['remaining'] for item in pick_list),
-            'total_orders': Order.objects.filter(status__in=['open', 'picking'], ready_to_pack=False).count(),
+            'total_orders': Order.objects.filter(
+                status__in=['open', 'picking'], ready_to_pack=False,
+                current_bin__isnull=False,
+            ).count(),
             'categories_count': len(categories),
         }
         
@@ -105,7 +110,7 @@ class PickService:
     
     @staticmethod
     @transaction.atomic
-    def pick_items(sku: str, qty: int, user, notes: str = '') -> Tuple[bool, str, List[int]]:
+    def pick_items(sku: str, qty: int, user, notes: str = '') -> Tuple[bool, str, List[int], List[Dict[str, Any]]]:
         """
         Pick items for a given SKU with FIFO allocation
         Only picks items for current shipment batch
@@ -117,10 +122,14 @@ class PickService:
             notes: Optional notes
             
         Returns:
-            (success: bool, message: str, affected_order_ids: List[int])
+            (success, message, affected_order_ids, allocations)
+
+            `allocations` tells the picker where each unit went — one entry per
+            order with its bin — because a single SKU pick is split across
+            orders and those can sit in different bins.
         """
         if qty <= 0:
-            return False, "Quantity must be greater than 0", []
+            return False, "Quantity must be greater than 0", [], []
         
         # Get all outstanding order items for this SKU, ordered by FIFO (oldest first)
         # Only items in current shipment batch
@@ -128,6 +137,8 @@ class PickService:
             sku=sku,
             order__status__in=['open', 'picking'],
             order__ready_to_pack=False,
+            # Only orders that hold a bin are on the floor; the rest are queued
+            order__current_bin__isnull=False,
             shipment_batch=F('order__current_shipment')
         ).select_related('order').order_by('order__created_at', 'id')
         
@@ -135,18 +146,19 @@ class PickService:
         order_items = [item for item in order_items if item.qty_remaining > 0]
         
         if not order_items:
-            return False, f"No outstanding items found for SKU: {sku}", []
+            return False, f"No outstanding items found for SKU: {sku}", [], []
         
         # Calculate total remaining
         total_remaining = sum(item.qty_remaining for item in order_items)
         
         if qty > total_remaining:
-            return False, f"Cannot pick {qty} units. Only {total_remaining} units remaining for SKU: {sku}", []
+            return False, f"Cannot pick {qty} units. Only {total_remaining} units remaining for SKU: {sku}", [], []
         
         # Allocate picks to order items (FIFO)
         remaining_to_pick = qty
         affected_order_ids = []
         pick_events = []
+        allocations = []
         
         for item in order_items:
             if remaining_to_pick <= 0:
@@ -174,6 +186,16 @@ class PickService:
             # Track affected order
             if item.order_id not in affected_order_ids:
                 affected_order_ids.append(item.order_id)
+
+            # Where this slice of the pick physically goes
+            allocations.append({
+                'order_id': item.order_id,
+                'order_number': item.order.number,
+                'customer_name': item.order.customer_name,
+                'qty': qty_to_pick,
+                'bin': item.order.current_bin.label if item.order.current_bin_id else None,
+                'bin_kind': item.order.current_bin.kind if item.order.current_bin_id else None,
+            })
             
             remaining_to_pick -= qty_to_pick
             
@@ -199,7 +221,7 @@ class PickService:
         if orders_ready:
             message += f". Orders ready to pack: {', '.join(orders_ready)}"
         
-        return True, message, affected_order_ids
+        return True, message, affected_order_ids, allocations
     
     @staticmethod
     def get_order_items_by_sku(sku: str) -> List[OrderItem]:
@@ -212,6 +234,8 @@ class PickService:
             sku=sku,
             order__status__in=['open', 'picking'],
             order__ready_to_pack=False,
+            # Only orders that hold a bin are on the floor; the rest are queued
+            order__current_bin__isnull=False,
             shipment_batch=F('order__current_shipment')
         ).select_related('order').order_by('order__created_at', 'id')
     
@@ -222,6 +246,8 @@ class PickService:
             sku=sku,
             order__status__in=['open', 'picking'],
             order__ready_to_pack=False,
+            # Only orders that hold a bin are on the floor; the rest are queued
+            order__current_bin__isnull=False,
             shipment_batch=F('order__current_shipment')
         )
         
