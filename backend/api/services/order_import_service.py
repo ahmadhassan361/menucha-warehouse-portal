@@ -194,17 +194,30 @@ class OrderImportService:
             external_order_id__startswith='STAFF-'
         )
         
+        from .bin_service import BinService
+
         packed_count = 0
+        bins_freed = 0
         for order in orders_to_pack:
             order.status = 'packed'
             order.packed_at = timezone.now()
             order.ready_to_pack = False
             order.save(update_fields=['status', 'packed_at', 'ready_to_pack', 'updated_at'])
+
+            # An order fulfilled on the website leaves the floor exactly as one
+            # packed by hand does. Without this its bin stays reserved for ever
+            # and the pool silently shrinks with every sync.
+            if BinService.release(order, reason='auto-packed by sync'):
+                bins_freed += 1
+
             packed_count += 1
             logger.info(f"Auto-packed order {order.number} (not in latest API response)")
-        
+
         if packed_count > 0:
-            logger.info(f"Auto-packed {packed_count} orders that are no longer open on website")
+            logger.info(
+                f"Auto-packed {packed_count} orders that are no longer open on website "
+                f"({bins_freed} bin reservation(s) freed)"
+            )
         
         self.stats['orders_auto_packed'] = packed_count
     

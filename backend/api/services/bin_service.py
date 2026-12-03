@@ -238,8 +238,17 @@ class BinService:
             BinAssignment.objects.filter(released_at__isnull=True).select_related('order')
         )
 
-        changed, emptied, orphaned = [], [], []
+        # Anything no longer being picked or packed has left the floor, whatever
+        # route it took to get there — a packer, the website marking it
+        # fulfilled, a cancellation. Holding its space would shrink the pool.
+        LIVE_STATUSES = ('open', 'picking', 'ready_to_pack')
+
+        changed, emptied, orphaned, departed = [], [], [], []
         for assignment in assignments:
+            if assignment.order.status not in LIVE_STATUSES:
+                departed.append(assignment)
+                continue
+
             if assignment.order_id not in footprints:
                 # Active reservation on an order that no longer points at a bin.
                 # Left in place it would trip the one-bin-per-order constraint
@@ -256,7 +265,7 @@ class BinService:
 
         if changed:
             BinAssignment.objects.bulk_update(changed, ['slots'])
-        for assignment in emptied + orphaned:
+        for assignment in emptied + orphaned + departed:
             BinService.release(assignment.order, reason='reconcile')
 
         over_capacity = sum(
@@ -264,15 +273,17 @@ class BinService:
             if b.used_slots > b.capacity
         )
 
-        if changed or emptied or orphaned:
+        if changed or emptied or orphaned or departed:
             logger.info(
-                "Bin reconcile: %d reservations corrected, %d emptied, %d orphans cleared",
-                len(changed), len(emptied), len(orphaned),
+                "Bin reconcile: %d corrected, %d emptied, %d orphans cleared, "
+                "%d released from orders that have left the floor",
+                len(changed), len(emptied), len(orphaned), len(departed),
             )
         return {
             'corrected': len(changed),
             'emptied': len(emptied),
             'orphans_cleared': len(orphaned),
+            'departed_released': len(departed),
             'bins_over_capacity': over_capacity,
         }
 

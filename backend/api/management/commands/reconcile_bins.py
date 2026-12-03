@@ -35,8 +35,16 @@ class Command(BaseCommand):
                     )
                 ).values_list('id', 'footprint')
             )
-            drifted = empty = orphan = 0
+            drifted = empty = orphan = departed = 0
+            LIVE = ('open', 'picking', 'ready_to_pack')
             for a in BinAssignment.objects.filter(released_at__isnull=True).select_related('order', 'bin'):
+                if a.order.status not in LIVE:
+                    departed += 1
+                    self.stdout.write(
+                        f"  order {a.order.number} is {a.order.status} but still holds "
+                        f"bin {a.bin.label} ({a.slots} units)"
+                    )
+                    continue
                 if a.order_id not in footprints:
                     orphan += 1
                     continue
@@ -50,7 +58,8 @@ class Command(BaseCommand):
                         f"reserved {a.slots}, needs {footprint}"
                     )
             self.stdout.write(
-                f"\n{drifted} reservations drifted, {empty} now empty, {orphan} orphaned"
+                f"\n{drifted} drifted, {empty} now empty, {orphan} orphaned, "
+                f"{departed} held by orders that have left the floor"
             )
             self.stdout.write(self.style.WARNING("Dry run — nothing written"))
             return
@@ -58,7 +67,8 @@ class Command(BaseCommand):
         result = BinService.reconcile()
         self.stdout.write(self.style.SUCCESS(
             f"Corrected {result['corrected']} reservations, "
-            f"freed {result['emptied']} empty, cleared {result['orphans_cleared']} orphans"
+            f"freed {result['emptied']} empty, cleared {result['orphans_cleared']} orphans, "
+            f"released {result['departed_released']} from orders no longer on the floor"
         ))
 
         if result['bins_over_capacity']:
