@@ -41,9 +41,15 @@ export function SpecialItemsPage() {
     loadStats()
   }, [stageFilter, kindFilter])
 
-  const loadJobs = async () => {
+  /**
+   * `silent` leaves the loading flag alone. Raising it swaps the list for a
+   * spinner, which unmounts the rows and snaps the page back to the top —
+   * losing the user's place after every action. Only the first load should
+   * blank the screen.
+   */
+  const loadJobs = async ({ silent = false }: { silent?: boolean } = {}) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       setJobs(await productionService.getJobs({
         // "open" is the default server-side view, so send nothing for it
         stage: stageFilter === 'open' ? undefined : stageFilter,
@@ -53,7 +59,7 @@ export function SpecialItemsPage() {
       console.error('Failed to load special items:', error)
       toast.error('Failed to load special items: ' + (error.response?.data?.error || error.message))
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -76,7 +82,7 @@ export function SpecialItemsPage() {
     try {
       const result = await action()
       toast.success(result.message)
-      if (!removes || stageFilter === 'all') await loadJobs()
+      if (!removes || stageFilter === 'all') await loadJobs({ silent: true })
       await loadStats()
     } catch (error: any) {
       console.error('Production action failed:', error)

@@ -61,9 +61,15 @@ export function PickedItemsPage() {
     return () => window.removeEventListener('scroll', handleScroll)
   }, [lastScrollY])
 
-  const loadPickedItems = async () => {
+  /**
+   * `silent` leaves the loading flag alone. Raising it swaps the list for a
+   * spinner, which unmounts the rows and snaps the page back to the top —
+   * losing the user's place after every action. Only the first load should
+   * blank the screen.
+   */
+  const loadPickedItems = async ({ silent = false }: { silent?: boolean } = {}) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const data = await pickedItemsService.getPickedItems({
         sort_by: sortBy,
         order: sortOrder,
@@ -73,7 +79,7 @@ export function PickedItemsPage() {
       console.error('Failed to load picked items:', error)
       toast.error('Failed to load picked items: ' + (error.response?.data?.message || error.message))
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -85,7 +91,7 @@ export function PickedItemsPage() {
     try {
       const result = await pickedItemsService.revertPickedItem(item.id)
       toast.success(result.message)
-      await loadPickedItems()
+      await loadPickedItems({ silent: true })
     } catch (error: any) {
       console.error('Failed to revert item:', error)
       toast.error('Failed to revert: ' + (error.response?.data?.error || error.message))

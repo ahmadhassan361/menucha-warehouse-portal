@@ -123,16 +123,25 @@ export function PickListPage() {
     }
   }, [lastScrollY])
 
-  const loadPickList = async () => {
+  /**
+   * Refresh the list.
+   *
+   * `silent` leaves the loading flag alone. That matters: raising it swaps the
+   * whole list for a spinner, so the rows unmount and the page snaps back to
+   * the top — losing a picker's place halfway down a long list. Only the
+   * first load should blank the screen; every refresh after an action keeps
+   * the rows mounted and the scroll position with them.
+   */
+  const loadPickList = async ({ silent = false }: { silent?: boolean } = {}) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const data = await pickListService.getPickList()
       setItems(data)
     } catch (error: any) {
       console.error('Failed to load pick list:', error)
       toast.error('Failed to load pick list: ' + (error.response?.data?.message || error.message))
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -154,7 +163,7 @@ export function PickListPage() {
       const result = await adminService.syncNow()
       toast.success(result.message || 'Sync completed successfully')
       setLastSyncTime(new Date())
-      await loadPickList() // Reload data after sync
+      await loadPickList({ silent: true }) // refresh in place; the button has its own spinner
     } catch (error: any) {
       console.error('Sync failed:', error)
       toast.error('Sync failed: ' + (error.response?.data?.message || error.message))
@@ -189,7 +198,7 @@ export function PickListPage() {
       console.error('Failed to pick item:', error)
       toast.error('Failed to save: ' + (error.response?.data?.message || error.message))
       // Revert on error
-      await loadPickList()
+      await loadPickList({ silent: true })
     }
   }
 
@@ -240,7 +249,7 @@ export function PickListPage() {
         console.error('Failed to pick items:', error)
         toast.error('Failed to save: ' + (error.response?.data?.message || error.message))
         // Revert on error
-        await loadPickList()
+        await loadPickList({ silent: true })
       }
     }
   }
@@ -255,7 +264,7 @@ export function PickListPage() {
   }
 
   const handleNotInStockSuccess = () => {
-    loadPickList()
+    loadPickList({ silent: true })
   }
 
   const handleReportIssue = (sku: string) => {
@@ -950,7 +959,7 @@ export function PickListPage() {
         open={allocationOpen}
         onOpenChange={(open) => {
           setAllocationOpen(open)
-          if (!open) loadPickList()
+          if (!open) loadPickList({ silent: true })
         }}
         sku={allocationSku}
         allocations={allocations}

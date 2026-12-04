@@ -73,16 +73,22 @@ export function ReadyToPackPage() {
 
   const isAdminOrSuperadmin = userRole === 'admin' || userRole === 'superadmin'
 
-  const loadOrders = async () => {
+  /**
+   * `silent` leaves the loading flag alone. Raising it swaps the list for a
+   * spinner, which unmounts the rows and snaps the page back to the top —
+   * losing the user's place after every action. Only the first load should
+   * blank the screen.
+   */
+  const loadOrders = async ({ silent = false }: { silent?: boolean } = {}) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const data = await ordersService.getReadyToPack()
       setOrders(data)
     } catch (error: any) {
       console.error('Failed to load ready to pack orders:', error)
       toast.error('Failed to load orders: ' + (error.response?.data?.message || error.message))
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -110,7 +116,7 @@ export function ReadyToPackPage() {
       toast.success('Order marked as packed successfully!')
       setConfirmDialogOpen(false)
       setSelectedOrderId(null)
-      await loadOrders() // Reload list
+      await loadOrders({ silent: true }) // Reload list
     } catch (error: any) {
       console.error('Failed to mark as packed:', error)
       toast.error('Failed to mark as packed: ' + (error.response?.data?.message || error.message))
@@ -133,7 +139,7 @@ export function ReadyToPackPage() {
       toast.success('Order reverted to picking state!')
       setRevertDialogOpen(false)
       setSelectedOrderId(null)
-      await loadOrders()
+      await loadOrders({ silent: true })
     } catch (error: any) {
       console.error('Failed to revert order:', error)
       toast.error('Failed to revert: ' + (error.response?.data?.message || error.message))

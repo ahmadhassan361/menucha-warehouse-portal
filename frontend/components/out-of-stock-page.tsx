@@ -56,16 +56,22 @@ export function OutOfStockPage() {
     loadShortages()
   }, [])
 
-  const loadShortages = async () => {
+  /**
+   * `silent` leaves the loading flag alone. Raising it swaps the list for a
+   * spinner, which unmounts the rows and snaps the page back to the top —
+   * losing the user's place after every action. Only the first load should
+   * blank the screen.
+   */
+  const loadShortages = async ({ silent = false }: { silent?: boolean } = {}) => {
     try {
-      setLoading(true)
+      if (!silent) setLoading(true)
       const data = await stockService.getExceptions({ resolved: false })
       setShortages(data)
     } catch (error: any) {
       console.error('Failed to load stock exceptions:', error)
       toast.error('Failed to load shortages: ' + (error.response?.data?.message || error.message))
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -260,7 +266,7 @@ export function OutOfStockPage() {
     try {
       await stockService.resolveException(exceptionId)
       toast.success(`${sku} marked as back in stock!`)
-      await loadShortages()
+      await loadShortages({ silent: true })
     } catch (error: any) {
       console.error('Failed to resolve exception:', error)
       toast.error('Failed to mark as resolved: ' + (error.response?.data?.message || error.message))
