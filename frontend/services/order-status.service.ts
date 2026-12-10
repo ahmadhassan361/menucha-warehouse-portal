@@ -43,12 +43,17 @@ export interface OrderStatus {
   /** Bin holding this order's picked goods, null when it is not on the floor */
   bin_label?: string | null;
   bin_kind?: 'shared' | 'carton' | null;
+  /** Set when ShipStation confirmed the order left the building */
+  shipped_at?: string | null;
+  /** Empty when the order was marked shipped by hand, with no label printed */
+  tracking_number?: string;
+  carrier?: string;
   items: OrderItemStatus[];
   progress: OrderProgress;
 }
 
 export interface OrderStatusParams {
-  status?: 'in_progress' | 'all' | 'open' | 'picking' | 'ready_to_pack' | 'packed';
+  status?: 'in_progress' | 'all' | 'open' | 'picking' | 'ready_to_pack' | 'packed' | 'shipped';
   search?: string;
 }
 

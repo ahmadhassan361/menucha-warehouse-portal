@@ -21,7 +21,7 @@ export function OrderStatusPage() {
   const [orders, setOrders] = useState<OrderStatus[]>([])
   const [loading, setLoading] = useState(true)
   const [searchTerm, setSearchTerm] = useState("")
-  const [statusFilter, setStatusFilter] = useState<'in_progress' | 'all' | 'open' | 'picking' | 'ready_to_pack' | 'packed'>('in_progress')
+  const [statusFilter, setStatusFilter] = useState<'in_progress' | 'all' | 'open' | 'picking' | 'ready_to_pack' | 'packed' | 'shipped'>('in_progress')
   const [emailFilter, setEmailFilter] = useState<'all' | 'sent' | 'unsent'>('all')
   const [sortBy, setSortBy] = useState<'newest' | 'oldest' | 'progress_high' | 'progress_low'>('newest')
   const [expandedOrders, setExpandedOrders] = useState<Set<number>>(new Set())
@@ -169,6 +169,8 @@ export function OrderStatusPage() {
         return 'bg-green-500'
       case 'packed':
         return 'bg-gray-500'
+      case 'shipped':
+        return 'bg-emerald-600'
       default:
         return 'bg-gray-400'
     }
@@ -274,6 +276,7 @@ export function OrderStatusPage() {
             <SelectItem value="picking">Picking</SelectItem>
             <SelectItem value="ready_to_pack">Ready to Pack</SelectItem>
             <SelectItem value="packed">Packed</SelectItem>
+            <SelectItem value="shipped">Shipped</SelectItem>
           </SelectContent>
         </Select>
 
@@ -309,7 +312,7 @@ export function OrderStatusPage() {
       <div className="space-y-4">
         {orders.filter(order => {
           // Apply email filter only for non-packed orders
-          if (emailFilter === 'all' || order.status === 'packed') {
+          if (emailFilter === 'all' || order.status === 'packed' || order.status === 'shipped') {
             return true
           }
           
@@ -368,6 +371,14 @@ export function OrderStatusPage() {
                         ✉️ Email Sent
                       </Badge>
                     )}
+                    {/* Tracking only exists when a label was printed in
+                        ShipStation. Orders marked shipped by hand are still
+                        shipped, so the badge is omitted rather than shown empty. */}
+                    {order.tracking_number && (
+                      <Badge variant="outline" className="text-xs font-mono">
+                        🚚 {order.carrier ? `${order.carrier.toUpperCase()} ` : ''}{order.tracking_number}
+                      </Badge>
+                    )}
                   </div>
 
                   {/* Customer Info */}
@@ -378,6 +389,11 @@ export function OrderStatusPage() {
                     <p className="text-xs text-muted-foreground">
                       Created: {formatTime(order.created_at)}
                     </p>
+                    {order.shipped_at && (
+                      <p className="text-xs text-emerald-700 font-medium">
+                        Shipped: {formatTime(order.shipped_at)}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -406,7 +422,7 @@ export function OrderStatusPage() {
               {isExpanded && (
                 <CardContent className="pt-0 space-y-4">
                   {/* Split Order Controls */}
-                  {!order.ready_to_pack && order.status !== 'packed' && (
+                  {!order.ready_to_pack && order.status !== 'packed' && order.status !== 'shipped' && (
                     <div className="flex items-center gap-2 pb-4 border-b">
                       {order.total_shipments === 1 ? (
                         <Button

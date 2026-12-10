@@ -423,8 +423,10 @@ def packed_orders_list_view(request):
     to_date = request.query_params.get('to_date')
     search = request.query_params.get('search', '').strip()
     
-    # Start with packed orders
-    orders = Order.objects.filter(status='packed').order_by('-packed_at')
+    # Packed and shipped are both "finished" from the floor's point of view.
+    # An order confirmed shipped by ShipStation never passes through a packer
+    # pressing the button, so filtering on 'packed' alone would hide it.
+    orders = Order.objects.filter(status__in=['packed', 'shipped']).order_by('-packed_at')
     
     # Apply date filters
     if from_date:
@@ -1210,9 +1212,9 @@ def revert_to_picking_view(request, order_id):
     try:
         order = Order.objects.prefetch_related('items').get(id=order_id)
         
-        if order.status not in ['ready_to_pack', 'packed']:
+        if order.status not in ['ready_to_pack', 'packed', 'shipped']:
             return Response(
-                {'error': 'Order must be in ready-to-pack or packed status'},
+                {'error': 'Order must be in ready-to-pack, packed or shipped status'},
                 status=status.HTTP_400_BAD_REQUEST
             )
         
@@ -1221,6 +1223,11 @@ def revert_to_picking_view(request, order_id):
         order.ready_to_pack = False
         order.packed_at = None
         order.packed_by = None
+        # Clear the shipping record too, otherwise a reverted order still looks
+        # despatched and the next ShipStation poll has nothing to correct.
+        order.shipped_at = None
+        order.tracking_number = ''
+        order.carrier = ''
         
         # Reset all items to unpicked state
         for item in order.items.all():
@@ -1273,10 +1280,10 @@ def revert_picked_item_view(request, item_id):
                 status=status.HTTP_400_BAD_REQUEST
             )
         
-        # Check if order is already packed
-        if item.order.status == 'packed':
+        # Check if order is already packed or gone out the door
+        if item.order.status in ('packed', 'shipped'):
             return Response(
-                {'error': 'Cannot revert items from packed orders'},
+                {'error': 'Cannot revert items from packed or shipped orders'},
                 status=status.HTTP_400_BAD_REQUEST
             )
         
@@ -1720,9 +1727,9 @@ def split_order_view(request, order_id):
         order = Order.objects.prefetch_related('items').get(id=order_id)
         
         # Validate order can be split
-        if order.ready_to_pack or order.status == 'packed':
+        if order.ready_to_pack or order.status in ('packed', 'shipped'):
             return Response(
-                {'error': 'Cannot split order that is already ready to pack or packed'},
+                {'error': 'Cannot split order that is already ready to pack, packed or shipped'},
                 status=status.HTTP_400_BAD_REQUEST
             )
         
@@ -1793,9 +1800,9 @@ def unsplit_order_view(request, order_id):
         order = Order.objects.prefetch_related('items').get(id=order_id)
         
         # Validate order can be unsplit
-        if order.ready_to_pack or order.status == 'packed':
+        if order.ready_to_pack or order.status in ('packed', 'shipped'):
             return Response(
-                {'error': 'Cannot unsplit order that is already ready to pack or packed'},
+                {'error': 'Cannot unsplit order that is already ready to pack, packed or shipped'},
                 status=status.HTTP_400_BAD_REQUEST
             )
         

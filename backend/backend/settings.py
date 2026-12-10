@@ -231,3 +231,22 @@ SPECTACULAR_SETTINGS = {
 BIN_CAPACITY_UNITS = config('BIN_CAPACITY_UNITS', default=10, cast=int)
 # Size of the reusable shared-bin pool — the hard limit on orders on the floor.
 SHARED_BIN_COUNT = config('SHARED_BIN_COUNT', default=40, cast=int)
+
+# ── ShipStation ───────────────────────────────────────────────────────────────
+# The website's orders feed carries no status field, so until now the only way
+# to tell an order had shipped was that it stopped appearing in that feed —
+# which depends on someone marking it fulfilled on the website. ShipStation
+# knows the moment a label is printed, so we poll it directly.
+#
+# V1 credentials (API Key + Secret, Basic auth). Generate them in ShipStation
+# under Settings -> Account -> API Settings. Never commit real values.
+SHIPSTATION_ENABLED = config('SHIPSTATION_ENABLED', default=False, cast=bool)
+SHIPSTATION_API_KEY = config('SHIPSTATION_API_KEY', default='')
+SHIPSTATION_API_SECRET = config('SHIPSTATION_API_SECRET', default='')
+# How far back the very first poll reaches, before a high-water mark exists.
+SHIPSTATION_LOOKBACK_DAYS = config('SHIPSTATION_LOOKBACK_DAYS', default=14, cast=int)
+# Re-examined window on every later poll. ShipStation reports dates in the
+# account's local timezone rather than UTC, so a generous overlap is what stops
+# a timezone skew from dropping an order. Marking shipped is idempotent, so
+# re-reading the same orders costs nothing but a page or two of API calls.
+SHIPSTATION_OVERLAP_HOURS = config('SHIPSTATION_OVERLAP_HOURS', default=24, cast=int)

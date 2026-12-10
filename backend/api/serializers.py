@@ -104,6 +104,7 @@ class OrderSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'external_order_id', 'number', 'customer_name', 
             'status', 'ready_to_pack', 'packed_at', 'packed_by',
+            'shipped_at', 'tracking_number', 'carrier',
             'total_shipments', 'current_shipment', 'bin_label', 'bin_kind',
             'items', 'items_count', 'created_at', 'updated_at'
         ]
@@ -126,6 +127,7 @@ class OrderListSerializer(serializers.ModelSerializer):
             'id', 'external_order_id', 'number', 'customer_name', 
             'status', 'ready_to_pack', 'total_shipments', 'current_shipment',
             'bin_label', 'bin_kind',
+            'shipped_at', 'tracking_number', 'carrier',
             'items_count', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']

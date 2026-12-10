@@ -4,6 +4,7 @@ from .stock_exception_service import StockExceptionService
 from .notification_service import NotificationService
 from .bin_service import BinService
 from .production_service import ProductionService
+from .shipstation_service import ShipStationService, ShipStationError
 
 __all__ = [
     'OrderImportService',
@@ -12,4 +13,6 @@ __all__ = [
     'NotificationService',
     'BinService',
     'ProductionService',
+    'ShipStationService',
+    'ShipStationError',
 ]

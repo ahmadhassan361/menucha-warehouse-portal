@@ -74,6 +74,7 @@ class Order(models.Model):
         ('picking', 'Picking in Progress'),
         ('ready_to_pack', 'Ready to Pack'),
         ('packed', 'Packed'),
+        ('shipped', 'Shipped'),
         ('cancelled', 'Cancelled'),
     ]
     
@@ -93,6 +94,19 @@ class Order(models.Model):
 
     packed_at = models.DateTimeField(null=True, blank=True)
     packed_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='packed_orders')
+
+    # ── Shipping (fed by ShipStation) ────────────────────────────────────────
+    # ShipStation is the only place that knows an order physically left the
+    # building: a label printed there is the shipment itself. The orders feed
+    # from the website carries no status at all, so absence from that feed was
+    # our only previous signal - and that depends on someone completing the
+    # fulfilment step on the website, which is exactly the step that gets
+    # missed. These fields record what ShipStation reported.
+    shipped_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    # Blank when the order was marked shipped in ShipStation by hand rather
+    # than by printing a label - that happens, so tracking is never required.
+    tracking_number = models.CharField(max_length=100, blank=True, default='')
+    carrier = models.CharField(max_length=50, blank=True, default='')
     
     # Customer communication fields
     customer_message = models.TextField(blank=True, default='')
@@ -113,6 +127,7 @@ class Order(models.Model):
             models.Index(fields=['status']),
             models.Index(fields=['ready_to_pack']),
             models.Index(fields=['created_at']),
+            models.Index(fields=['shipped_at']),
         ]
     
     def __str__(self):
@@ -444,6 +459,11 @@ class APIConfiguration(models.Model):
     last_sync_at = models.DateTimeField(null=True, blank=True)
     last_sync_status = models.CharField(max_length=20, default='never')  # success, error, never
     last_sync_message = models.TextField(blank=True)
+
+    # High-water mark for the ShipStation poll. Kept here rather than in a
+    # separate table so one row still holds all sync state. Null means the
+    # poller has never run, which triggers a first-run lookback instead.
+    shipstation_last_sync_at = models.DateTimeField(null=True, blank=True)
     
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

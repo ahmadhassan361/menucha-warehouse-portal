@@ -35,8 +35,28 @@ def sync_orders_task():
 
             # New orders just landed. Open production jobs first so made-to-order
             # lines never reach the pick list, then fill any bin space.
-            from .services import BinService, ProductionService
+            from .services import BinService, ProductionService, ShipStationService
             production = ProductionService.auto_open_jobs()
+
+            # Orders that have physically shipped must leave the floor before
+            # bins are reconciled and refilled, or their slots stay reserved
+            # for another ten minutes. ShipStation is the only source that
+            # knows this - the website feed carries no status at all.
+            # Ring-fenced: importing orders is the job that matters, and it must
+            # not fail because a third party is having a bad day.
+            try:
+                shipstation = ShipStationService.sync_shipped()
+                if shipstation.get('marked_shipped'):
+                    logger.info(
+                        f"ShipStation: {shipstation['marked_shipped']} order(s) marked shipped, "
+                        f"{shipstation['bins_freed']} bin(s) freed"
+                    )
+                for problem in shipstation.get('errors', []):
+                    logger.warning(f"ShipStation sync problem: {problem}")
+            except Exception as e:
+                logger.error(f"ShipStation step failed, order sync continuing: {e}", exc_info=True)
+                shipstation = {'error': str(e)}
+
             # The sync rewrites quantities on existing orders, so reservations
             # have to be corrected before any new order is placed against them
             reconciled = BinService.reconcile()
@@ -58,6 +78,7 @@ def sync_orders_task():
                 'bins': admission,
                 'bin_reconcile': reconciled,
                 'production': production,
+                'shipstation': shipstation,
             }
         else:
             logger.error(f"Scheduled sync failed: {message}")
@@ -160,3 +181,31 @@ Generated: {timezone.now().strftime('%Y-%m-%d %H:%M')}
             'status': 'error',
             'message': error_msg
         }
+
+
+@shared_task(name='api.tasks.sync_shipstation_task')
+def sync_shipstation_task(days=None):
+    """
+    Poll ShipStation on its own schedule.
+
+    The order sync already calls this after every run, so this task only earns
+    its keep if ShipStation should be checked more often than orders are
+    imported, or to catch up after an outage. Safe to run at any time: marking
+    an order shipped is idempotent.
+    """
+    from .services import ShipStationService
+
+    if not ShipStationService.is_configured():
+        return {'status': 'skipped', 'message': 'ShipStation is not configured'}
+
+    try:
+        result = ShipStationService.sync_shipped(days=days)
+        logger.info(
+            f"ShipStation task: {result['marked_shipped']} marked shipped, "
+            f"{result['bins_freed']} bins freed"
+        )
+        return {'status': 'error' if result['errors'] else 'success', **result}
+    except Exception as e:
+        error_msg = f"ShipStation task failed: {str(e)}"
+        logger.error(error_msg, exc_info=True)
+        return {'status': 'error', 'message': error_msg}
