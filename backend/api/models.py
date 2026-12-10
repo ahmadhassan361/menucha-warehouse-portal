@@ -107,6 +107,33 @@ class Order(models.Model):
     # than by printing a label - that happens, so tracking is never required.
     tracking_number = models.CharField(max_length=100, blank=True, default='')
     carrier = models.CharField(max_length=50, blank=True, default='')
+
+    # ── Cancellation ─────────────────────────────────────────────────────────
+    # A customer cancelling never reached the warehouse before: the website
+    # feed simply stops listing the order's lines, which looks identical to it
+    # being fulfilled. So cancelled orders sat on the floor looking like live
+    # work and pickers kept pulling stock for them.
+    CANCELLED_MANUAL = 'manual'
+    CANCELLED_SHIPSTATION = 'shipstation'
+    CANCELLATION_SOURCES = [
+        (CANCELLED_MANUAL, 'Cancelled in the warehouse'),
+        (CANCELLED_SHIPSTATION, 'Cancelled in ShipStation'),
+    ]
+    cancelled_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    cancellation_source = models.CharField(
+        max_length=20, choices=CANCELLATION_SOURCES, blank=True, default='',
+    )
+
+    # Set when an order is cancelled after stock was already picked for it.
+    # Those goods are physically sitting in a bin and have to go back on the
+    # shelf, so the order KEEPS its bin until somebody confirms that happened -
+    # releasing it early would let the next order's stock mix in with it.
+    restock_required = models.BooleanField(default=False, db_index=True)
+    restock_done_at = models.DateTimeField(null=True, blank=True)
+    restock_done_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='restocked_orders',
+    )
     
     # Customer communication fields
     customer_message = models.TextField(blank=True, default='')
@@ -128,6 +155,8 @@ class Order(models.Model):
             models.Index(fields=['ready_to_pack']),
             models.Index(fields=['created_at']),
             models.Index(fields=['shipped_at']),
+            models.Index(fields=['cancelled_at']),
+            models.Index(fields=['restock_required']),
         ]
     
     def __str__(self):

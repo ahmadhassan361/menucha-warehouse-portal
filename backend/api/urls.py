@@ -96,6 +96,17 @@ urlpatterns = [
     path('admin/test-sms', views.test_sms_view, name='test-sms'),
     
     # ============================================================================
+    # ShipStation
+    # ============================================================================
+    # Unauthenticated by design: the token in the path is the credential, and
+    # the payload is never trusted - see shipstation_webhook_view.
+    path('webhooks/shipstation/<str:token>', views.shipstation_webhook_view,
+         name='shipstation-webhook'),
+    path('orders/cancelled', views.cancelled_orders_list_view, name='cancelled-orders'),
+    path('orders/<int:order_id>/confirm-restock', views.confirm_restock_view,
+         name='confirm-restock'),
+
+    # ============================================================================
     # Router URLs (ViewSets)
     # ============================================================================
     path('', include(router.urls)),

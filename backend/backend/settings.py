@@ -250,3 +250,16 @@ SHIPSTATION_LOOKBACK_DAYS = config('SHIPSTATION_LOOKBACK_DAYS', default=14, cast
 # a timezone skew from dropping an order. Marking shipped is idempotent, so
 # re-reading the same orders costs nothing but a page or two of API calls.
 SHIPSTATION_OVERLAP_HOURS = config('SHIPSTATION_OVERLAP_HOURS', default=24, cast=int)
+# Also pull cancellations. A cancelled order is invisible to the warehouse
+# otherwise: the website feed simply stops listing its lines, which looks
+# exactly like the order having been fulfilled, so pickers keep pulling stock
+# for orders that no longer exist.
+SHIPSTATION_SYNC_CANCELLATIONS = config('SHIPSTATION_SYNC_CANCELLATIONS', default=True, cast=bool)
+
+# Secret embedded in the webhook callback URL. ShipStation's V1 webhooks carry
+# no signature, so an unguessable path is what authenticates the caller - and
+# the body is never trusted: every delivery is re-fetched from ShipStation with
+# our own credentials. Generate with:  python -c "import secrets;print(secrets.token_urlsafe(32))"
+SHIPSTATION_WEBHOOK_TOKEN = config('SHIPSTATION_WEBHOOK_TOKEN', default='')
+# Public HTTPS base URL of this server, used when registering the webhook.
+SHIPSTATION_WEBHOOK_BASE_URL = config('SHIPSTATION_WEBHOOK_BASE_URL', default='')

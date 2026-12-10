@@ -1,6 +1,6 @@
 "use client"
 
-import { Package, ClipboardCheck, FileText, CheckCircle, Archive, AlertTriangle, Flag, Box, Sparkles } from "lucide-react"
+import { Package, ClipboardCheck, FileText, CheckCircle, Archive, AlertTriangle, Flag, Box, Sparkles, XCircle } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface BottomNavigationProps {
@@ -50,6 +50,11 @@ export function BottomNavigation({ activeTab, onTabChange, userRole }: BottomNav
       id: "out-of-stock",
       label: "Out of Stock",
       icon: AlertTriangle,
+    },
+    {
+      id: "cancelled",
+      label: "Cancelled",
+      icon: XCircle,
     },
     {
       id: "item-issues",

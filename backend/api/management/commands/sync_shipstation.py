@@ -45,32 +45,42 @@ class Command(BaseCommand):
             days=options['days'], dry_run=options['dry_run']
         )
 
-        if result['errors']:
-            for error in result['errors']:
-                self.stdout.write(self.style.ERROR(f"  ! {error}"))
+        for error in result['errors']:
+            self.stdout.write(self.style.ERROR(f"  ! {error}"))
 
-        header = 'DRY RUN - nothing was changed' if result['dry_run'] else 'ShipStation sync complete'
-        self.stdout.write(self.style.WARNING(header) if result['dry_run']
-                          else self.style.SUCCESS(header))
-        self.stdout.write(f"  window from      : {result['window_start']}")
-        self.stdout.write(f"  shipped in window: {result['checked']}")
-        self.stdout.write(f"  orders to mark   : {result['marked_shipped']}"
-                          if result['dry_run'] else
-                          f"  orders marked    : {result['marked_shipped']}")
-        self.stdout.write(f"  with tracking    : {result['with_tracking']}")
+        if result['dry_run']:
+            self.stdout.write(self.style.WARNING('DRY RUN - nothing was changed'))
+        else:
+            self.stdout.write(self.style.SUCCESS('ShipStation sync complete'))
+
+        self.stdout.write(f"  window from        : {result['window_start']}")
+        self.stdout.write(f"  shipped in window  : {result['checked_shipped']}")
+        self.stdout.write(f"  cancelled in window: {result['checked_cancelled']}")
+
+        verb = 'to mark' if result['dry_run'] else 'marked'
+        self.stdout.write(f"  orders {verb} shipped  : {result['marked_shipped']}")
+        self.stdout.write(f"  orders {verb} cancelled: {result['marked_cancelled']}")
+        self.stdout.write(f"  with tracking      : {result['with_tracking']}")
+        self.stdout.write(f"  awaiting restock   : {result['awaiting_restock']}")
 
         if result['dry_run']:
             for row in result.get('preview', []):
+                stock = f"  picked={row['picked_units']}" if row['picked_units'] else ''
                 self.stdout.write(
-                    f"    {row['order']:<12} {row['status']:<14} "
-                    f"bin={str(row['bin'] or '-'):<6} shipped={row['shipped_at']} "
-                    f"tracking={row['tracking'] or '-'}"
+                    f"    {row['action'].upper():<7} {row['order']:<12} "
+                    f"bin={str(row['bin'] or '-'):<6} tracking={row['tracking'] or '-'}{stock}"
                 )
         else:
-            self.stdout.write(f"  bins freed       : {result['bins_freed']}")
-            self.stdout.write(f"  orders admitted  : {result.get('admitted', 0)}")
+            self.stdout.write(f"  bins freed         : {result['bins_freed']}")
+            self.stdout.write(f"  orders admitted    : {result['admitted']}")
             if result['skipped_not_live']:
                 self.stdout.write(f"  skipped (changed under us): {result['skipped_not_live']}")
+
+        if result['awaiting_restock']:
+            self.stdout.write(self.style.WARNING(
+                f"  {result['awaiting_restock']} cancelled order(s) still hold a bin until "
+                "their picked stock is put back - see the Cancelled page"
+            ))
 
         part = result.get('skipped_part_shipped') or []
         if part:

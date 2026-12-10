@@ -153,6 +153,71 @@ class ShipStationService:
         }
 
     @classmethod
+    def fetch_cancelled(cls, since) -> Dict[str, dict]:
+        """
+        Every order ShipStation considers cancelled, modified since `since`.
+
+        Cancellations never reached the warehouse before. The website feed just
+        stops listing the order's lines, which is indistinguishable from it
+        having been fulfilled, so pickers kept pulling stock for orders that no
+        longer existed.
+        """
+        stamp = since.strftime('%Y-%m-%d %H:%M:%S')
+        cancelled: Dict[str, dict] = {}
+        for order in cls._paginate(
+            '/orders', 'orders',
+            orderStatus='cancelled', modifyDateStart=stamp,
+            sortBy='ModifyDate', sortDir='ASC',
+        ):
+            number = str(order.get('orderNumber') or '').strip()
+            if number:
+                cancelled[number] = {'modified': order.get('modifyDate')}
+        return cancelled
+
+    @classmethod
+    def fetch_by_resource_url(cls, resource_url: str) -> Dict[str, Dict[str, dict]]:
+        """
+        Resolve the resource_url a webhook handed us.
+
+        A V1 webhook body carries no data - only a resource_type and a URL
+        saying "something changed, come and look". We therefore never trust the
+        body: we fetch the named page from ShipStation with our own credentials
+        and read the real statuses off it. The caller must already have checked
+        that the URL points at ShipStation.
+        """
+        path = resource_url[len(cls.BASE_URL):] if resource_url.startswith(cls.BASE_URL) else resource_url
+        shipped: Dict[str, dict] = {}
+        cancelled: Dict[str, dict] = {}
+
+        data = cls._get(path)
+        for order in (data.get('orders') or []):
+            number = str(order.get('orderNumber') or '').strip()
+            if not number:
+                continue
+            state = order.get('orderStatus')
+            if state == 'shipped':
+                shipped[number] = {
+                    'shipped_at': order.get('shipDate'), 'tracking': '', 'carrier': '',
+                }
+            elif state == 'cancelled':
+                cancelled[number] = {'modified': order.get('modifyDate')}
+
+        # A SHIP_NOTIFY resource is a page of shipments, not orders.
+        for shipment in (data.get('shipments') or []):
+            if shipment.get('voided'):
+                continue
+            number = str(shipment.get('orderNumber') or '').strip()
+            if not number:
+                continue
+            shipped[number] = {
+                'shipped_at': shipment.get('shipDate'),
+                'tracking': (shipment.get('trackingNumber') or '')[:100],
+                'carrier': (shipment.get('carrierCode') or '')[:50],
+            }
+
+        return {'shipped': shipped, 'cancelled': cancelled}
+
+    @classmethod
     def fetch_shipped(cls, since) -> Dict[str, dict]:
         """
         Every order ShipStation considers shipped, modified since `since`.
@@ -204,22 +269,204 @@ class ShipStationService:
 
     # ── Write ────────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _blank_result(dry_run: bool = False) -> dict:
+        return {
+            'checked_shipped': 0, 'checked_cancelled': 0,
+            'marked_shipped': 0, 'marked_cancelled': 0,
+            'with_tracking': 0, 'bins_freed': 0, 'awaiting_restock': 0,
+            'skipped_not_live': 0, 'skipped_part_shipped': [],
+            'admitted': 0, 'errors': [], 'dry_run': dry_run,
+        }
+
+    @classmethod
+    def _apply(cls, shipped: Dict[str, dict], cancelled: Dict[str, dict],
+               result: dict, dry_run: bool = False) -> dict:
+        """
+        Apply ShipStation statuses to orders still on the floor.
+
+        This is the single place where ShipStation changes anything, used by
+        both the webhook and the scheduled poll. Keeping one implementation is
+        what makes the two safe to run together: whichever arrives first does
+        the work, the other finds nothing left to do.
+
+        Orders already packed or cancelled are left alone - history is not
+        rewritten.
+        """
+        result['checked_shipped'] += len(shipped)
+        result['checked_cancelled'] += len(cancelled)
+        if not shipped and not cancelled:
+            return result
+
+        preview = result.setdefault('preview', [])
+        numbers = list(shipped.keys()) + list(cancelled.keys())
+        candidates = Order.objects.filter(
+            external_order_id__in=numbers, status__in=cls.LIVE_STATUSES,
+        ).select_related('current_bin')
+
+        for order in candidates:
+            is_shipped = order.external_order_id in shipped
+
+            # An order we split into several shipments still has batches to
+            # pick. ShipStation calling it shipped contradicts that, and both
+            # cannot be true. Marking it shipped would abandon the unpicked
+            # batch, so the conflict is reported and the order left as it is.
+            if (is_shipped and order.total_shipments > 1
+                    and order.current_shipment < order.total_shipments):
+                result['skipped_part_shipped'].append(order.number)
+                logger.warning(
+                    "Order %s is shipped in ShipStation but is on shipment %d of %d here - "
+                    "left untouched for review",
+                    order.number, order.current_shipment, order.total_shipments,
+                )
+                continue
+
+            picked_units = sum(i.qty_picked for i in order.items.all())
+
+            if dry_run:
+                preview.append({
+                    'order': order.number,
+                    'action': 'ship' if is_shipped else 'cancel',
+                    'status': order.status,
+                    'bin': order.current_bin.label if order.current_bin else None,
+                    'picked_units': picked_units,
+                    'tracking': shipped[order.external_order_id]['tracking'] if is_shipped else None,
+                })
+                if is_shipped:
+                    result['marked_shipped'] += 1
+                else:
+                    result['marked_cancelled'] += 1
+                    if picked_units:
+                        result['awaiting_restock'] += 1
+                continue
+
+            try:
+                with transaction.atomic():
+                    locked = Order.objects.select_for_update().get(pk=order.pk)
+                    # Re-check under the lock: a packer may have acted in the
+                    # seconds since the queryset was built.
+                    if locked.status not in cls.LIVE_STATUSES:
+                        result['skipped_not_live'] += 1
+                        continue
+
+                    if is_shipped:
+                        cls._mark_shipped(locked, shipped[locked.external_order_id], result)
+                    else:
+                        cls._mark_cancelled(locked, picked_units, result)
+                result['marked_shipped' if is_shipped else 'marked_cancelled'] += 1
+            except Exception as exc:  # noqa: BLE001 - one bad order must not stop the rest
+                message = f"Order {order.number}: {exc}"
+                logger.error("ShipStation apply error - %s", message, exc_info=True)
+                result['errors'].append(message)
+
+        if not dry_run:
+            cls._backfill_tracking(shipped, result)
+        return result
+
+    @classmethod
+    def _backfill_tracking(cls, shipped: Dict[str, dict], result: dict) -> None:
+        """
+        Attach tracking to orders that were already marked shipped.
+
+        With webhooks on, ORDER_NOTIFY usually arrives first and says only that
+        the order shipped - no tracking number, because an order record has
+        none. The tracking comes later on SHIP_NOTIFY, by which time the order
+        has left LIVE_STATUSES and the main loop above skips it. Without this
+        pass the tracking number would be dropped on the floor every time.
+        """
+        carrying = {n: r for n, r in shipped.items() if r.get('tracking')}
+        if not carrying:
+            return
+
+        stale = Order.objects.filter(
+            external_order_id__in=list(carrying.keys()),
+            status='shipped', tracking_number='',
+        )
+        for order in stale:
+            record = carrying[order.external_order_id]
+            order.tracking_number = record['tracking']
+            order.carrier = record['carrier']
+            if not order.shipped_at:
+                order.shipped_at = cls._parse_date(record['shipped_at']) or timezone.now()
+            order.save(update_fields=[
+                'tracking_number', 'carrier', 'shipped_at', 'updated_at',
+            ])
+            result['with_tracking'] += 1
+            logger.info(
+                "Backfilled tracking %s onto already-shipped order %s",
+                record['tracking'], order.number,
+            )
+
+    @classmethod
+    def _mark_shipped(cls, order: Order, record: dict, result: dict) -> None:
+        from .bin_service import BinService
+
+        order.status = 'shipped'
+        order.ready_to_pack = False
+        order.shipped_at = cls._parse_date(record['shipped_at']) or timezone.now()
+        order.tracking_number = record['tracking']
+        order.carrier = record['carrier']
+        # Shipped implies packed. Backfilling packed_at keeps the existing
+        # packed-orders history and its date filters whole.
+        if not order.packed_at:
+            order.packed_at = order.shipped_at
+        order.save(update_fields=[
+            'status', 'ready_to_pack', 'shipped_at', 'tracking_number',
+            'carrier', 'packed_at', 'updated_at',
+        ])
+
+        if BinService.release(order, reason='shipped per ShipStation'):
+            result['bins_freed'] += 1
+        if record['tracking']:
+            result['with_tracking'] += 1
+        logger.info(
+            "Order %s marked shipped from ShipStation (tracking=%s)",
+            order.number, record['tracking'] or 'none',
+        )
+
+    @classmethod
+    def _mark_cancelled(cls, order: Order, picked_units: int, result: dict) -> None:
+        from .bin_service import BinService
+
+        order.status = 'cancelled'
+        order.ready_to_pack = False
+        order.cancelled_at = timezone.now()
+        order.cancellation_source = Order.CANCELLED_SHIPSTATION
+        # Goods already pulled for this order are sitting in its bin. The bin
+        # stays reserved until someone confirms they went back on the shelf,
+        # because releasing it now would mix two orders' stock together.
+        order.restock_required = picked_units > 0
+        order.save(update_fields=[
+            'status', 'ready_to_pack', 'cancelled_at', 'cancellation_source',
+            'restock_required', 'updated_at',
+        ])
+
+        if order.restock_required:
+            result['awaiting_restock'] += 1
+            logger.info(
+                "Order %s cancelled in ShipStation with %d unit(s) already picked - "
+                "bin %s held until stock is returned",
+                order.number, picked_units,
+                order.current_bin.label if order.current_bin else '?',
+            )
+        else:
+            if BinService.release(order, reason='cancelled in ShipStation'):
+                result['bins_freed'] += 1
+            logger.info("Order %s cancelled in ShipStation (nothing picked)", order.number)
+
     @classmethod
     def sync_shipped(cls, days: Optional[int] = None, dry_run: bool = False) -> dict:
         """
-        Move every order ShipStation reports as shipped out of the floor.
+        Poll ShipStation and bring every order on the floor up to date.
 
-        Only orders still on the floor are touched. The bin is released, which
-        is the point of the whole exercise: a shipped order holding a bin is a
-        slot the queue cannot use.
+        Covers both shipped and cancelled orders. Runs after each order sync
+        and is the backstop behind the webhook: anything a webhook missed -
+        because it was never delivered, or arrived while the site was down -
+        is picked up on the next pass.
         """
-        result = {
-            'enabled': cls.is_configured(),
-            'checked': 0, 'marked_shipped': 0, 'bins_freed': 0,
-            'with_tracking': 0, 'skipped_not_live': 0,
-            'skipped_part_shipped': [], 'errors': [],
-            'window_start': None, 'dry_run': dry_run,
-        }
+        result = cls._blank_result(dry_run)
+        result['enabled'] = cls.is_configured()
+        result['window_start'] = None
 
         if not cls.is_configured():
             logger.info("ShipStation sync skipped - not configured")
@@ -245,121 +492,162 @@ class ShipStationService:
 
         try:
             shipped = cls.fetch_shipped(since)
+            cancelled = cls.fetch_cancelled(since) if cls.cancellation_enabled() else {}
         except ShipStationError as exc:
             logger.error("ShipStation sync failed: %s", exc)
             result['errors'].append(str(exc))
             return result
         except Exception as exc:  # noqa: BLE001
-            # A malformed payload or an unexpected library error must come back
-            # as a reported failure, never as an exception: this runs inside the
+            # A malformed payload or unexpected library error must come back as
+            # a reported failure, never as an exception: this runs inside the
             # order sync, and orders must keep importing whatever ShipStation does.
             logger.error("ShipStation sync failed unexpectedly: %s", exc, exc_info=True)
             result['errors'].append(f"Unexpected ShipStation failure: {exc}")
             return result
 
-        result['checked'] = len(shipped)
-        if not shipped:
-            if not dry_run:
-                config.shipstation_last_sync_at = now
-                config.save(update_fields=['shipstation_last_sync_at', 'updated_at'])
-            return result
-
-        from .bin_service import BinService
-
-        # Only orders still on the floor. Matching on external_order_id, which
-        # this database has verified equal to `number` on every order.
-        candidates = Order.objects.filter(
-            external_order_id__in=list(shipped.keys()),
-            status__in=cls.LIVE_STATUSES,
-        )
-
-        marked = []
-        for order in candidates:
-            record = shipped[order.external_order_id]
-
-            # An order we split into several shipments still has batches to
-            # pick. ShipStation calling it shipped contradicts that, and the
-            # two cannot both be true. Silently marking it shipped would
-            # abandon the unpicked batch, so the conflict is reported and the
-            # order is left exactly as it is for somebody to look at.
-            if order.total_shipments > 1 and order.current_shipment < order.total_shipments:
-                result['skipped_part_shipped'].append(order.number)
-                logger.warning(
-                    "Order %s is shipped in ShipStation but is on shipment %d of %d here - "
-                    "left untouched for review",
-                    order.number, order.current_shipment, order.total_shipments,
-                )
-                continue
-
-            if dry_run:
-                marked.append((order, record))
-                continue
-
-            try:
-                with transaction.atomic():
-                    locked = Order.objects.select_for_update().get(pk=order.pk)
-                    # Re-check under the lock: a packer may have marked it in
-                    # the seconds since the queryset was built.
-                    if locked.status not in cls.LIVE_STATUSES:
-                        result['skipped_not_live'] += 1
-                        continue
-
-                    locked.status = 'shipped'
-                    locked.ready_to_pack = False
-                    locked.shipped_at = cls._parse_date(record['shipped_at']) or timezone.now()
-                    locked.tracking_number = record['tracking']
-                    locked.carrier = record['carrier']
-                    # Shipped implies packed. Backfilling packed_at keeps the
-                    # existing packed-orders history and its date filters whole.
-                    if not locked.packed_at:
-                        locked.packed_at = locked.shipped_at
-                    locked.save(update_fields=[
-                        'status', 'ready_to_pack', 'shipped_at', 'tracking_number',
-                        'carrier', 'packed_at', 'updated_at',
-                    ])
-
-                    if BinService.release(locked, reason='shipped per ShipStation'):
-                        result['bins_freed'] += 1
-
-                result['marked_shipped'] += 1
-                if record['tracking']:
-                    result['with_tracking'] += 1
-                logger.info(
-                    "Order %s marked shipped from ShipStation (tracking=%s)",
-                    locked.number, record['tracking'] or 'none',
-                )
-            except Exception as exc:  # noqa: BLE001 - one bad order must not stop the rest
-                message = f"Order {order.number}: {exc}"
-                logger.error("ShipStation sync error - %s", message, exc_info=True)
-                result['errors'].append(message)
+        cls._apply(shipped, cancelled, result, dry_run=dry_run)
 
         if dry_run:
-            result['marked_shipped'] = len(marked)
-            result['with_tracking'] = sum(1 for _, r in marked if r['tracking'])
-            result['preview'] = [
-                {
-                    'order': o.number, 'status': o.status,
-                    'bin': o.current_bin.label if o.current_bin else None,
-                    'shipped_at': r['shipped_at'], 'tracking': r['tracking'] or None,
-                }
-                for o, r in marked
-            ]
             return result
 
-        # Freed slots are no use to anyone until the queue is let in.
-        if result['bins_freed']:
-            admission = BinService.admit_orders()
-            result['admitted'] = admission.get('admitted', 0)
+        cls._admit_if_freed(result)
 
         config.shipstation_last_sync_at = now
         config.save(update_fields=['shipstation_last_sync_at', 'updated_at'])
 
-        if result['marked_shipped']:
+        if result['marked_shipped'] or result['marked_cancelled']:
             logger.info(
-                "ShipStation sync: %d orders marked shipped, %d bins freed, %d admitted",
-                result['marked_shipped'], result['bins_freed'], result.get('admitted', 0),
+                "ShipStation sync: %d shipped, %d cancelled, %d bins freed, "
+                "%d awaiting restock, %d admitted",
+                result['marked_shipped'], result['marked_cancelled'],
+                result['bins_freed'], result['awaiting_restock'], result['admitted'],
             )
         return result
+
+    @classmethod
+    def apply_webhook(cls, resource_url: str, resource_type: str = '') -> dict:
+        """
+        Handle one webhook delivery.
+
+        The body told us only that something changed and where to look, so the
+        page is fetched with our own credentials and the real statuses read off
+        it. Everything then goes through the same _apply as the scheduled poll,
+        so a webhook and a poll racing on the same order is harmless.
+        """
+        result = cls._blank_result()
+        result['enabled'] = cls.is_configured()
+        result['resource_type'] = resource_type
+
+        if not cls.is_configured():
+            result['errors'].append('ShipStation is not configured')
+            return result
+
+        try:
+            found = cls.fetch_by_resource_url(resource_url)
+        except ShipStationError as exc:
+            logger.error("ShipStation webhook fetch failed: %s", exc)
+            result['errors'].append(str(exc))
+            return result
+        except Exception as exc:  # noqa: BLE001
+            logger.error("ShipStation webhook fetch failed unexpectedly: %s", exc, exc_info=True)
+            result['errors'].append(f"Unexpected ShipStation failure: {exc}")
+            return result
+
+        cancelled = found['cancelled'] if cls.cancellation_enabled() else {}
+        cls._apply(found['shipped'], cancelled, result)
+        cls._admit_if_freed(result)
+
+        if result['marked_shipped'] or result['marked_cancelled']:
+            logger.info(
+                "ShipStation webhook (%s): %d shipped, %d cancelled, %d bins freed",
+                resource_type or 'unknown', result['marked_shipped'],
+                result['marked_cancelled'], result['bins_freed'],
+            )
+        return result
+
+    @classmethod
+    def _admit_if_freed(cls, result: dict) -> None:
+        """Freed slots are no use to anyone until the queue is let in."""
+        if result['bins_freed']:
+            from .bin_service import BinService
+            result['admitted'] = BinService.admit_orders().get('admitted', 0)
+
+    @classmethod
+    def cancellation_enabled(cls) -> bool:
+        return bool(getattr(settings, 'SHIPSTATION_SYNC_CANCELLATIONS', True))
+
+    # ── Webhook registration ─────────────────────────────────────────────────
+
+    # ORDER_NOTIFY covers both shipping and cancellation, since both are just
+    # an order whose status changed. SHIP_NOTIFY is subscribed as well because
+    # it is the one that carries tracking numbers.
+    WEBHOOK_EVENTS = ('ORDER_NOTIFY', 'SHIP_NOTIFY')
+
+    @classmethod
+    def webhook_url(cls) -> str:
+        base = (getattr(settings, 'SHIPSTATION_WEBHOOK_BASE_URL', '') or '').rstrip('/')
+        token = getattr(settings, 'SHIPSTATION_WEBHOOK_TOKEN', '')
+        if not base or not token:
+            return ''
+        return f"{base}/api/webhooks/shipstation/{token}"
+
+    @classmethod
+    def list_webhooks(cls) -> list:
+        data = cls._get('/webhooks')
+        return data.get('webhooks') or data or []
+
+    @classmethod
+    def register_webhooks(cls) -> dict:
+        """
+        Point ShipStation at this server, skipping any event already wired up.
+
+        Safe to re-run: existing subscriptions for our URL are left alone
+        rather than duplicated.
+        """
+        target = cls.webhook_url()
+        if not target:
+            return {'ok': False, 'error':
+                    'Set SHIPSTATION_WEBHOOK_BASE_URL and SHIPSTATION_WEBHOOK_TOKEN first'}
+        if not target.startswith('https://'):
+            return {'ok': False, 'error':
+                    f'Webhook URL must be HTTPS, got {target.split("://")[0]}://...'}
+
+        existing = {
+            (w.get('event'), w.get('targetUrl') or w.get('target_url'))
+            for w in cls.list_webhooks()
+        }
+
+        created, skipped = [], []
+        for event in cls.WEBHOOK_EVENTS:
+            if (event, target) in existing:
+                skipped.append(event)
+                continue
+            cls._post('/webhooks/subscribe', {
+                'target_url': target,
+                'event': event,
+                'store_id': None,
+                'friendly_name': f'Warehouse portal - {event}',
+            })
+            created.append(event)
+
+        return {'ok': True, 'target_url': target, 'created': created, 'skipped': skipped}
+
+    @classmethod
+    def _post(cls, path: str, payload: dict) -> dict:
+        response = requests.post(
+            f"{cls.BASE_URL}{path}", headers={
+                **cls._headers(), 'Content-Type': 'application/json',
+            }, json=payload, timeout=cls.TIMEOUT,
+        )
+        if response.status_code in (401, 403):
+            raise ShipStationError(
+                f"ShipStation rejected our credentials ({response.status_code})."
+            )
+        if response.status_code >= 300:
+            raise ShipStationError(
+                f"ShipStation {path} returned {response.status_code}: {response.text[:300]}"
+            )
+        return response.json() if response.content else {}
 
     # ── Helpers ──────────────────────────────────────────────────────────────
 

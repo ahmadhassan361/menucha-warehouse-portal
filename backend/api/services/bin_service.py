@@ -246,6 +246,13 @@ class BinService:
         changed, emptied, orphaned, departed = [], [], [], []
         for assignment in assignments:
             if assignment.order.status not in LIVE_STATUSES:
+                # One exception: an order cancelled after stock was picked for
+                # it still has those goods sitting in its bin. Freeing the slot
+                # now would hand the space to another order and mix the two
+                # lots together. It keeps the bin until someone confirms the
+                # stock went back on the shelf.
+                if assignment.order.restock_required and not assignment.order.restock_done_at:
+                    continue
                 departed.append(assignment)
                 continue
 

@@ -209,3 +209,29 @@ def sync_shipstation_task(days=None):
         error_msg = f"ShipStation task failed: {str(e)}"
         logger.error(error_msg, exc_info=True)
         return {'status': 'error', 'message': error_msg}
+
+
+@shared_task(
+    name='api.tasks.process_shipstation_webhook_task',
+    bind=True, max_retries=3, default_retry_delay=30,
+)
+def process_shipstation_webhook_task(self, resource_url, resource_type=''):
+    """
+    Process one ShipStation webhook off the request thread.
+
+    ShipStation expects a prompt reply, and answering it means calling their
+    API back, so the work is queued rather than done inline.
+
+    Retries are safe: applying a status is idempotent, and the ten-minute poll
+    is the backstop if every retry fails.
+    """
+    from .services import ShipStationService
+
+    try:
+        result = ShipStationService.apply_webhook(resource_url, resource_type)
+        if result['errors']:
+            logger.warning(f"ShipStation webhook finished with problems: {result['errors']}")
+        return {'status': 'error' if result['errors'] else 'success', **result}
+    except Exception as e:
+        logger.error(f"ShipStation webhook task failed: {e}", exc_info=True)
+        raise self.retry(exc=e)

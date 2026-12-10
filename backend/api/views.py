@@ -11,6 +11,7 @@ from django.db.models import Q, F
 from drf_spectacular.utils import extend_schema, OpenApiParameter
 from datetime import datetime, timedelta
 import logging
+import secrets
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +39,8 @@ from .permissions import (
 )
 from .services import (
     OrderImportService, PickService,
-    StockExceptionService, NotificationService, BinService, ProductionService
+    StockExceptionService, NotificationService, BinService, ProductionService,
+    ShipStationService
 )
 
 
@@ -2041,3 +2043,177 @@ def ship_without_production_view(request, order_id):
     if not ok:
         return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
     return Response({'message': message})
+
+
+# ============================================================================
+# ShipStation
+# ============================================================================
+
+@extend_schema(exclude=True)
+@api_view(['POST'])
+@authentication_classes([])
+@permission_classes([AllowAny])
+def shipstation_webhook_view(request, token):
+    """
+    Receive a ShipStation webhook so shipments and cancellations land in
+    seconds instead of waiting for the next ten-minute poll.
+
+    Security. ShipStation's V1 webhooks carry no signature, so two measures
+    stand in for one:
+
+    * the callback URL contains an unguessable token, compared in constant
+      time, so the path itself is the credential;
+    * the request body is never trusted. A V1 payload carries no data anyway -
+      only a resource_type and a URL - so the real statuses are re-fetched from
+      ShipStation with our own API credentials. A forged request can therefore
+      do nothing except name a URL, and that URL is rejected unless it points
+      at ShipStation.
+
+    The poll in the order sync remains the backstop: anything a webhook misses,
+    because it was never delivered or arrived while this site was down, is
+    picked up on the next pass. Both paths run the same code, so the two racing
+    on one order is harmless.
+    """
+    expected = getattr(django_settings, 'SHIPSTATION_WEBHOOK_TOKEN', '')
+    if not expected or not secrets.compare_digest(str(token), str(expected)):
+        logger.warning("Rejected ShipStation webhook with a bad token")
+        return Response({'error': 'Not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    payload = request.data if isinstance(request.data, dict) else {}
+    resource_url = str(payload.get('resource_url') or '').strip()
+    resource_type = str(payload.get('resource_type') or '').strip()
+
+    if not resource_url:
+        # Nothing to fetch. Still a 200: a non-2xx teaches ShipStation to
+        # retry a delivery that can never succeed.
+        logger.warning("ShipStation webhook had no resource_url (type=%s)", resource_type)
+        return Response({'status': 'ignored', 'reason': 'no resource_url'})
+
+    if not resource_url.startswith(ShipStationService.BASE_URL):
+        logger.warning("ShipStation webhook named a foreign URL: %s", resource_url[:200])
+        return Response({'status': 'ignored', 'reason': 'resource_url is not ShipStation'})
+
+    # Hand off and answer immediately. ShipStation expects a prompt reply and
+    # will retry if we sit on the connection while calling their API back.
+    try:
+        from .tasks import process_shipstation_webhook_task
+        process_shipstation_webhook_task.delay(resource_url, resource_type)
+        return Response({'status': 'queued', 'resource_type': resource_type})
+    except Exception as exc:  # noqa: BLE001 - broker down must not lose the event
+        logger.warning("Could not queue ShipStation webhook (%s); handling inline", exc)
+        result = ShipStationService.apply_webhook(resource_url, resource_type)
+        return Response({
+            'status': 'processed',
+            'marked_shipped': result['marked_shipped'],
+            'marked_cancelled': result['marked_cancelled'],
+        })
+
+
+@extend_schema(
+    parameters=[
+        OpenApiParameter('restock', str, description='Set to "pending" for orders whose stock still needs returning'),
+        OpenApiParameter('search', str, description='Search by order number or customer'),
+    ],
+    responses={200: OrderListSerializer(many=True)}
+)
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def cancelled_orders_list_view(request):
+    """
+    Orders that were cancelled, newest first.
+
+    Anything cancelled in ShipStation that still has stock picked for it is
+    listed with the bin it is sitting in, so the goods can be put back rather
+    than quietly going missing.
+    """
+    restock = request.query_params.get('restock', '').strip()
+    search = request.query_params.get('search', '').strip()
+
+    orders = Order.objects.filter(status='cancelled').select_related(
+        'current_bin', 'restock_done_by'
+    ).prefetch_related('items__product').order_by('-cancelled_at', '-updated_at')
+
+    if restock == 'pending':
+        orders = orders.filter(restock_required=True, restock_done_at__isnull=True)
+    elif restock == 'done':
+        orders = orders.filter(restock_done_at__isnull=False)
+
+    if search:
+        orders = orders.filter(
+            Q(number__icontains=search) | Q(customer_name__icontains=search)
+        )
+
+    results = []
+    for order in orders[:500]:
+        picked = [
+            {
+                'id': item.id,
+                'sku': item.sku,
+                'title': item.title,
+                'qty_picked': item.qty_picked,
+                'image_url': item.image_url,
+            }
+            for item in order.items.all() if item.qty_picked > 0
+        ]
+        results.append({
+            'id': order.id,
+            'number': order.number,
+            'customer_name': order.customer_name,
+            'cancelled_at': order.cancelled_at,
+            'cancellation_source': order.cancellation_source,
+            'cancellation_source_label': order.get_cancellation_source_display() or 'Cancelled',
+            'bin_label': order.current_bin.label if order.current_bin else None,
+            'bin_kind': order.current_bin.kind if order.current_bin else None,
+            'restock_required': order.restock_required,
+            'restock_done_at': order.restock_done_at,
+            'restock_done_by': order.restock_done_by.username if order.restock_done_by else None,
+            'picked_units': sum(i['qty_picked'] for i in picked),
+            'picked_items': picked,
+        })
+
+    return Response(results)
+
+
+@extend_schema(responses={200: dict})
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def confirm_restock_view(request, order_id):
+    """
+    Confirm that a cancelled order's picked stock went back on the shelf.
+
+    Only now is the bin released: holding it until this point is what stops
+    the next order's goods being tipped in on top of stock nobody has cleared.
+    """
+    try:
+        order = Order.objects.get(id=order_id)
+    except Order.DoesNotExist:
+        return Response({'error': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    if order.status != 'cancelled':
+        return Response(
+            {'error': 'Only cancelled orders can be restocked'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    if order.restock_done_at:
+        return Response({'message': f'Order {order.number} was already restocked'})
+
+    order.restock_required = False
+    order.restock_done_at = timezone.now()
+    order.restock_done_by = request.user
+    order.save(update_fields=[
+        'restock_required', 'restock_done_at', 'restock_done_by', 'updated_at',
+    ])
+
+    freed = BinService.release(order, reason='stock returned after cancellation')
+    admitted = BinService.admit_orders(user=request.user).get('admitted', 0) if freed else 0
+
+    logger.info(
+        "Order %s restocked by %s (bin freed: %s)",
+        order.number, request.user.username, freed,
+    )
+    return Response({
+        'message': f'Order {order.number} stock returned to shelf',
+        'bin_freed': freed,
+        'orders_admitted': admitted,
+    })

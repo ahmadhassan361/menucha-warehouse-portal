@@ -10,6 +10,7 @@ import { OutOfStockPage } from "@/components/out-of-stock-page"
 import { ItemIssuesPage } from "@/components/item-issues-page"
 import { SpecialItemsPage } from "@/components/special-items-page"
 import { BinsPage } from "@/components/bins-page"
+import { CancelledOrdersPage } from "@/components/cancelled-orders-page"
 import { AdminPage } from "@/components/admin-page"
 import { BottomNavigation } from "@/components/bottom-navigation"
 import { ProtectedRoute } from "@/components/protected-route"
@@ -47,6 +48,8 @@ export default function HomePage() {
         return <SpecialItemsPage />
       case "bins":
         return <BinsPage />
+      case "cancelled":
+        return <CancelledOrdersPage />
       case "admin":
         // Allow all users to access admin page (staff can change password)
         return <AdminPage />
