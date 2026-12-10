@@ -33,12 +33,7 @@ class Command(BaseCommand):
 
         try:
             if options['delete']:
-                ShipStationService._get(f"/webhooks/{options['delete']}")  # 404s early if absent
-                import requests
-                requests.delete(
-                    f"{ShipStationService.BASE_URL}/webhooks/{options['delete']}",
-                    headers=ShipStationService._headers(), timeout=30,
-                )
+                ShipStationService.delete_webhook(options['delete'])
                 self.stdout.write(self.style.SUCCESS(f"Deleted webhook {options['delete']}"))
                 return
 
@@ -60,12 +55,15 @@ class Command(BaseCommand):
             if not hooks:
                 self.stdout.write('No webhooks registered in ShipStation.')
                 return
-            for hook in hooks:
-                url = hook.get('targetUrl') or hook.get('target_url') or ''
-                mine = ' <- this server' if target and url == target else ''
-                self.stdout.write(
-                    f"  id={hook.get('WebHookID') or hook.get('webHookID') or hook.get('id')}  "
-                    f"{hook.get('event')}  {url}{mine}"
-                )
+            for raw in hooks:
+                hook = ShipStationService.describe_webhook(raw)
+                mine = hook['url'] == target and bool(target)
+                flag = ' <- this server' if mine else ''
+                state = '' if hook['active'] in (True, None) else '  [INACTIVE]'
+                line = (f"  id={hook['id']}  {hook['event']:<18} {hook['url']}"
+                        f"{flag}{state}")
+                self.stdout.write(self.style.SUCCESS(line) if mine else line)
+                if hook['name']:
+                    self.stdout.write(f"       name: {hook['name']}  store: {hook['store_id'] or 'all'}")
         except ShipStationError as exc:
             self.stdout.write(self.style.ERROR(str(exc)))

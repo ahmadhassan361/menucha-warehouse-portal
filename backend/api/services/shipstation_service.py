@@ -594,7 +594,33 @@ class ShipStationService:
     @classmethod
     def list_webhooks(cls) -> list:
         data = cls._get('/webhooks')
-        return data.get('webhooks') or data or []
+        if isinstance(data, dict):
+            return data.get('webhooks') or []
+        return data or []
+
+    @staticmethod
+    def describe_webhook(hook: dict) -> dict:
+        """Flatten one ShipStation webhook record to the fields we care about."""
+        return {
+            'id': hook.get('WebHookID'),
+            'event': hook.get('HookType') or '',
+            'url': hook.get('Url') or '',
+            'name': hook.get('Name') or '',
+            'store_id': hook.get('StoreID'),
+            'active': hook.get('Active'),
+        }
+
+    @classmethod
+    def delete_webhook(cls, webhook_id: int) -> None:
+        response = requests.delete(
+            f"{cls.BASE_URL}/webhooks/{webhook_id}",
+            headers=cls._headers(), timeout=cls.TIMEOUT,
+        )
+        if response.status_code >= 300:
+            raise ShipStationError(
+                f"Could not delete webhook {webhook_id}: "
+                f"{response.status_code} {response.text[:200]}"
+            )
 
     @classmethod
     def register_webhooks(cls) -> dict:
@@ -612,9 +638,12 @@ class ShipStationService:
             return {'ok': False, 'error':
                     f'Webhook URL must be HTTPS, got {target.split("://")[0]}://...'}
 
+        # ShipStation returns PascalCase keys here (HookType / Url / WebHookID),
+        # not the snake_case names the subscribe call accepts. Reading the wrong
+        # ones makes every existing hook look absent and re-registering then
+        # stacks up duplicates.
         existing = {
-            (w.get('event'), w.get('targetUrl') or w.get('target_url'))
-            for w in cls.list_webhooks()
+            (w.get('HookType'), w.get('Url')) for w in cls.list_webhooks()
         }
 
         created, skipped = [], []
