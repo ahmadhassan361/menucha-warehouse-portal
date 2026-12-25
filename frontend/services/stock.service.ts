@@ -1,5 +1,24 @@
 import api from '@/lib/api';
 
+export interface StockHistoryEntry {
+  at: string;
+  action: string;
+  action_label: string;
+  qty: number | null;
+  detail: string;
+  user: string;
+}
+
+export interface StockExceptionHistory {
+  exception_id: number;
+  sku: string;
+  product_title: string;
+  qty_short: number;
+  qty_received: number;
+  qty_outstanding: number;
+  history: StockHistoryEntry[];
+}
+
 export const stockService = {
   async getExceptions(filters?: { resolved?: boolean; from_date?: string; to_date?: string }) {
     const response = await api.get('/out-of-stock', { params: filters });
@@ -29,8 +48,31 @@ export const stockService = {
     return response.data;
   },
 
-  async resolveException(exceptionId: number) {
-    const response = await api.post(`/out-of-stock/${exceptionId}/resolve`);
+  /**
+   * Record stock arriving back. Pass qtyReceived for a partial delivery -
+   * omitting it records the whole shortage as received.
+   */
+  async resolveException(exceptionId: number, qtyReceived?: number) {
+    const response = await api.post(
+      `/out-of-stock/${exceptionId}/resolve`,
+      qtyReceived != null ? { qty_received: qtyReceived } : {},
+    );
+    return response.data;
+  },
+
+  /** Write a shortage off as no longer needed (removes it from the list) */
+  async dismissException(exceptionId: number, reason?: string) {
+    const response = await api.post(`/out-of-stock/${exceptionId}/dismiss`, { reason });
+    return response.data;
+  },
+
+  async reopenException(exceptionId: number) {
+    const response = await api.post(`/out-of-stock/${exceptionId}/reopen`);
+    return response.data;
+  },
+
+  async getHistory(exceptionId: number): Promise<StockExceptionHistory> {
+    const response = await api.get(`/out-of-stock/${exceptionId}/history`);
     return response.data;
   },
 

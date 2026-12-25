@@ -1,15 +1,15 @@
 "use client"
 
 import { useState, useMemo, useEffect } from "react"
-import { Download, Mail, MessageSquare, Calendar, AlertTriangle, Package, Loader2, CheckCircle, X, Search, SortAsc, SortDesc } from "lucide-react"
+import { Download, Mail, MessageSquare, Calendar, AlertTriangle, Package, Loader2, CheckCircle, X, Search, SortAsc, SortDesc, History, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Checkbox } from "@/components/ui/checkbox"
-import { Dialog, DialogContent } from "@/components/ui/dialog"
-import { stockService } from "@/services/stock.service"
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { stockService, type StockExceptionHistory } from "@/services/stock.service"
 import { toast } from "sonner"
 import { BookBindingBadge, type BookBindingDetail } from "@/components/book-binding-badge"
 
@@ -24,6 +24,16 @@ interface StockException {
   resolved: boolean
   ordered_from_company: boolean
   na_cancel: boolean
+  qty_received?: number
+  qty_outstanding?: number
+  dismissed?: boolean
+  last_action?: {
+    action: string
+    label: string
+    user: string
+    at: string
+    qty: number | null
+  } | null
   vendor_name?: string
   variation_details?: string
   image_url?: string
@@ -42,7 +52,11 @@ const dateRangeOptions = [
 export function OutOfStockPage() {
   const [shortages, setShortages] = useState<StockException[]>([])
   const [loading, setLoading] = useState(true)
-  const [selectedDateRange, setSelectedDateRange] = useState("last7days")
+  // All Time by default: a seven-day window hid older shortages, which is how
+// items ended up waiting weeks without anyone noticing them.
+  const [selectedDateRange, setSelectedDateRange] = useState("all")
+  const [historyFor, setHistoryFor] = useState<string | null>(null)
+  const [history, setHistory] = useState<StockExceptionHistory | null>(null)
   const [selectedFilter, setSelectedFilter] = useState("all")
   const [minDaysOld, setMinDaysOld] = useState<string>("0")
   const [searchTerm, setSearchTerm] = useState("")
@@ -114,6 +128,11 @@ export function OutOfStockPage() {
         case "na_cancel":
           statusMatch = shortage.na_cancel
           break
+        // The gap that let items disappear: the order went out without the
+        // item and nobody ever ordered a replacement.
+        case "released_not_ordered":
+          statusMatch = shortage.na_cancel && !shortage.ordered_from_company
+          break
         case "remaining":
           statusMatch = !shortage.ordered_from_company && !shortage.na_cancel
           break
@@ -174,7 +193,10 @@ export function OutOfStockPage() {
     return sorted
   }, [shortages, selectedDateRange, selectedFilter, minDaysOld, searchTerm, sortBy, sortOrder])
 
-  const totalShortageQuantity = filteredShortages.reduce((sum, shortage) => sum + shortage.qty_short, 0)
+  // Count what is still owed, not the original shortage, or part-delivered
+  // items overstate how much needs ordering.
+  const totalShortageQuantity = filteredShortages.reduce(
+    (sum, shortage) => sum + (shortage.qty_outstanding ?? shortage.qty_short), 0)
   const totalAffectedOrders = new Set(filteredShortages.flatMap((shortage) => shortage.order_numbers)).size
 
   const formatTimeAgo = (dateString: string) => {
@@ -260,16 +282,64 @@ export function OutOfStockPage() {
     }
   }
 
-  const handleResolveException = async (exceptionId: number, sku: string) => {
-    if (!confirm(`Mark ${sku} as back in stock?`)) return
-    
+  // Deliveries often arrive part-filled, so ask how many came rather than
+  // assuming the whole shortage cleared. Anything left keeps the item listed.
+  const handleResolveException = async (shortage: StockException) => {
+    const outstanding = shortage.qty_outstanding ?? shortage.qty_short
+    const answer = prompt(
+      `How many ${shortage.sku} arrived?\n\n${outstanding} still outstanding.`,
+      String(outstanding),
+    )
+    if (answer === null) return
+
+    const qty = parseInt(answer, 10)
+    if (!Number.isFinite(qty) || qty <= 0) {
+      toast.error('Enter a whole number of 1 or more')
+      return
+    }
+    if (qty > outstanding) {
+      toast.error(`Only ${outstanding} outstanding on this shortage`)
+      return
+    }
+
     try {
-      await stockService.resolveException(exceptionId)
-      toast.success(`${sku} marked as back in stock!`)
+      const res = await stockService.resolveException(shortage.id, qty)
+      toast.success(res.message || `${shortage.sku} updated`)
       await loadShortages({ silent: true })
     } catch (error: any) {
       console.error('Failed to resolve exception:', error)
-      toast.error('Failed to mark as resolved: ' + (error.response?.data?.message || error.message))
+      toast.error('Failed to record delivery: ' + (error.response?.data?.error || error.message))
+    }
+  }
+
+  // Separate from releasing an order: this is the only action besides the
+  // stock arriving that takes an item off the list.
+  const handleDismiss = async (shortage: StockException) => {
+    if (!confirm(
+      `Remove ${shortage.sku} from the Out of Stock list?\n\n` +
+      `Only do this if the item is genuinely no longer needed. ` +
+      `If the order just shipped without it, use "Ship without" instead so ` +
+      `the item stays on the list to be ordered.`
+    )) return
+
+    try {
+      const res = await stockService.dismissException(shortage.id)
+      toast.success(res.message)
+      await loadShortages({ silent: true })
+    } catch (error: any) {
+      toast.error('Failed to remove: ' + (error.response?.data?.error || error.message))
+    }
+  }
+
+  const handleShowHistory = async (shortage: StockException) => {
+    try {
+      setHistoryFor(shortage.sku)
+      setHistory(null)
+      const data = await stockService.getHistory(shortage.id)
+      setHistory(data)
+    } catch (error: any) {
+      toast.error('Could not load history: ' + (error.response?.data?.error || error.message))
+      setHistoryFor(null)
     }
   }
 
@@ -378,8 +448,9 @@ export function OutOfStockPage() {
               <SelectContent>
                 <SelectItem value="all">All Items</SelectItem>
                 <SelectItem value="ordered">Ordered from Company</SelectItem>
-                <SelectItem value="na_cancel">N/A - Cancel</SelectItem>
-                <SelectItem value="remaining">Remaining</SelectItem>
+                <SelectItem value="released_not_ordered">Shipped without - not ordered</SelectItem>
+                <SelectItem value="na_cancel">Shipped without item</SelectItem>
+                <SelectItem value="remaining">Not yet ordered</SelectItem>
               </SelectContent>
             </Select>
 
@@ -466,8 +537,21 @@ export function OutOfStockPage() {
                   <div className="flex items-center gap-3 mb-2">
                     <h3 className="text-lg font-bold text-foreground">{shortage.sku}</h3>
                     <Badge variant="destructive" className="text-xs">
-                      {shortage.qty_short} Short
+                      {(shortage.qty_outstanding ?? shortage.qty_short)} Short
                     </Badge>
+                    {/* Part-delivered: show what has already come in */}
+                    {!!shortage.qty_received && shortage.qty_received > 0 && (
+                      <Badge variant="outline" className="text-xs text-emerald-700 border-emerald-300">
+                        {shortage.qty_received} of {shortage.qty_short} received
+                      </Badge>
+                    )}
+                    {/* Shipped without the item and never ordered - the case
+                        that quietly left customers waiting */}
+                    {shortage.na_cancel && !shortage.ordered_from_company && (
+                      <Badge className="bg-amber-500 hover:bg-amber-500 text-xs">
+                        Shipped without — not ordered
+                      </Badge>
+                    )}
                   </div>
 
                   <h4 className="font-medium text-foreground mb-1">{shortage.product_title}</h4>
@@ -509,7 +593,8 @@ export function OutOfStockPage() {
                       </label>
                     </div>
                     
-                    {/* N/A - Cancel Checkbox */}
+                    {/* Lets the ORDER ship without this item. The item deliberately
+                        stays on this list until it arrives or is written off. */}
                     <div className="flex items-center space-x-2">
                       <Checkbox
                         id={`na-cancel-${shortage.id}`}
@@ -521,7 +606,7 @@ export function OutOfStockPage() {
                         htmlFor={`na-cancel-${shortage.id}`}
                         className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 cursor-pointer select-none"
                       >
-                        N/A - Cancel
+                        Ship without
                       </label>
                     </div>
                   </div>
@@ -533,15 +618,33 @@ export function OutOfStockPage() {
                     <div className="text-xs text-muted-foreground">Reported</div>
                     <div className="text-sm font-medium">{formatTimeAgo(shortage.timestamp)}</div>
                   </div>
-                  <Button 
-                    onClick={() => handleResolveException(shortage.id, shortage.sku)}
-                    variant="outline" 
-                    size="sm"
-                    className="flex items-center gap-1"
-                  >
-                    <CheckCircle className="h-3 w-3" />
-                    Back in Stock
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      onClick={() => handleShowHistory(shortage)}
+                      variant="ghost"
+                      size="sm"
+                      title="Who did what, and when"
+                    >
+                      <History className="h-3 w-3" />
+                    </Button>
+                    <Button
+                      onClick={() => handleDismiss(shortage)}
+                      variant="ghost"
+                      size="sm"
+                      title="No longer needed - remove from this list"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </Button>
+                    <Button
+                      onClick={() => handleResolveException(shortage)}
+                      variant="outline"
+                      size="sm"
+                      className="flex items-center gap-1"
+                    >
+                      <CheckCircle className="h-3 w-3" />
+                      Back in Stock
+                    </Button>
+                  </div>
                 </div>
               </div>
 
@@ -563,8 +666,21 @@ export function OutOfStockPage() {
                   <div className="flex items-center gap-3 mb-2">
                     <h3 className="text-lg font-bold text-foreground">{shortage.sku}</h3>
                     <Badge variant="destructive" className="text-xs">
-                      {shortage.qty_short} Short
+                      {(shortage.qty_outstanding ?? shortage.qty_short)} Short
                     </Badge>
+                    {/* Part-delivered: show what has already come in */}
+                    {!!shortage.qty_received && shortage.qty_received > 0 && (
+                      <Badge variant="outline" className="text-xs text-emerald-700 border-emerald-300">
+                        {shortage.qty_received} of {shortage.qty_short} received
+                      </Badge>
+                    )}
+                    {/* Shipped without the item and never ordered - the case
+                        that quietly left customers waiting */}
+                    {shortage.na_cancel && !shortage.ordered_from_company && (
+                      <Badge className="bg-amber-500 hover:bg-amber-500 text-xs">
+                        Shipped without — not ordered
+                      </Badge>
+                    )}
                   </div>
 
                   <h4 className="font-medium text-foreground mb-1">{shortage.product_title}</h4>
@@ -606,7 +722,8 @@ export function OutOfStockPage() {
                       </label>
                     </div>
                     
-                    {/* N/A - Cancel Checkbox */}
+                    {/* Lets the ORDER ship without this item. The item deliberately
+                        stays on this list until it arrives or is written off. */}
                     <div className="flex items-center space-x-2">
                       <Checkbox
                         id={`na-cancel-desktop-${shortage.id}`}
@@ -618,7 +735,7 @@ export function OutOfStockPage() {
                         htmlFor={`na-cancel-desktop-${shortage.id}`}
                         className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 cursor-pointer select-none"
                       >
-                        N/A - Cancel
+                        Ship without
                       </label>
                     </div>
                   </div>
@@ -630,15 +747,33 @@ export function OutOfStockPage() {
                     <div className="text-xs text-muted-foreground mb-1">Reported</div>
                     <div className="text-sm font-medium">{formatTimeAgo(shortage.timestamp)}</div>
                   </div>
-                  <Button 
-                    onClick={() => handleResolveException(shortage.id, shortage.sku)}
-                    variant="outline" 
-                    size="sm"
-                    className="flex items-center gap-1"
-                  >
-                    <CheckCircle className="h-3 w-3" />
-                    Back in Stock
-                  </Button>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      onClick={() => handleShowHistory(shortage)}
+                      variant="ghost"
+                      size="sm"
+                      title="Who did what, and when"
+                    >
+                      <History className="h-3 w-3" />
+                    </Button>
+                    <Button
+                      onClick={() => handleDismiss(shortage)}
+                      variant="ghost"
+                      size="sm"
+                      title="No longer needed - remove from this list"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </Button>
+                    <Button
+                      onClick={() => handleResolveException(shortage)}
+                      variant="outline"
+                      size="sm"
+                      className="flex items-center gap-1"
+                    >
+                      <CheckCircle className="h-3 w-3" />
+                      Back in Stock
+                    </Button>
+                  </div>
                 </div>
               </div>
             </CardContent>
@@ -728,6 +863,62 @@ export function OutOfStockPage() {
               />
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Who did what to this shortage, and when */}
+      <Dialog open={!!historyFor} onOpenChange={(open) => { if (!open) { setHistoryFor(null); setHistory(null) } }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="text-base">
+              History — {historyFor}
+            </DialogTitle>
+          </DialogHeader>
+
+          {!history ? (
+            <div className="flex justify-center py-10">
+              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="rounded-md bg-muted/50 p-3 text-sm">
+                <p className="font-medium">{history.product_title}</p>
+                <p className="text-muted-foreground">
+                  {history.qty_received} of {history.qty_short} received
+                  {history.qty_outstanding > 0 && ` — ${history.qty_outstanding} still outstanding`}
+                </p>
+              </div>
+
+              {history.history.length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">
+                  Nothing recorded yet.
+                </p>
+              ) : (
+                <ul className="max-h-[50vh] space-y-2 overflow-y-auto">
+                  {history.history.map((entry, i) => (
+                    <li key={i} className="flex gap-3 border-b pb-2 text-sm last:border-0">
+                      <span className="w-32 flex-shrink-0 text-xs text-muted-foreground">
+                        {new Date(entry.at).toLocaleString([], {
+                          month: "short", day: "numeric",
+                          hour: "2-digit", minute: "2-digit",
+                        })}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="font-medium">{entry.action_label}</span>
+                        {entry.qty != null && <span> ×{entry.qty}</span>}
+                        {entry.detail && (
+                          <span className="text-muted-foreground"> — {entry.detail}</span>
+                        )}
+                      </span>
+                      <span className="flex-shrink-0 text-xs text-muted-foreground">
+                        {entry.user}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

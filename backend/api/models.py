@@ -240,6 +240,10 @@ class OrderItem(models.Model):
     qty_short = models.IntegerField(default=0, validators=[MinValueValidator(0)])
     # Units being made rather than picked. Not a shortage: the goods are coming.
     qty_in_production = models.IntegerField(default=0, validators=[MinValueValidator(0)])
+    # Set when a person marked this line special by hand, rather than the
+    # title/category rules catching it. Detection misses things, and a missed
+    # special item gets picked as ordinary stock and then cancelled.
+    manually_marked_special = models.BooleanField(default=False, db_index=True)
 
     # Book binding is decided per order line, not per product: the same SKU can
     # be ordered by one customer with binding and by another without. The
@@ -312,11 +316,31 @@ class StockException(models.Model):
     
     reported_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='stock_exceptions')
     timestamp = models.DateTimeField(auto_now_add=True, db_index=True)
+    # Set when the stock actually arrived. Partial receipts reduce qty_short
+    # instead, so an exception only resolves once every unit is accounted for.
     resolved = models.BooleanField(default=False)
     ordered_from_company = models.BooleanField(default=False)  # Track if item ordered from supplier
-    na_cancel = models.BooleanField(default=False)  # Track if item is N/A - Cancel
+
+    # "The order may ship without this item." Releases the ORDER only - it does
+    # NOT mean the item is no longer wanted, and it no longer hides the item
+    # from the shortage list. Conflating those two was why short items vanished
+    # before anyone ordered them.
+    na_cancel = models.BooleanField(default=False)
+
+    # "This item is no longer needed at all." The only thing besides receiving
+    # the stock that takes a shortage off the list.
+    dismissed = models.BooleanField(default=False, db_index=True)
+    dismissed_at = models.DateTimeField(null=True, blank=True)
+    dismissed_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='dismissed_exceptions',
+    )
+
+    # How many units have actually come in, for partial deliveries.
+    qty_received = models.IntegerField(default=0)
+
     notes = models.TextField(blank=True)
-    
+
     class Meta:
         db_table = 'stock_exceptions'
         ordering = ['-timestamp']
@@ -324,10 +348,75 @@ class StockException(models.Model):
             models.Index(fields=['sku']),
             models.Index(fields=['timestamp']),
             models.Index(fields=['resolved']),
+            models.Index(fields=['dismissed']),
         ]
+
+    @property
+    def qty_outstanding(self):
+        """Units still owed to customers on this shortage."""
+        return max(self.qty_short - self.qty_received, 0)
+
+    @property
+    def is_open(self):
+        """Still needs chasing: not received in full and not written off."""
+        return not self.resolved and not self.dismissed
     
     def __str__(self):
         return f"{self.sku} - Short {self.qty_short} units (Orders: {', '.join(map(str, self.order_numbers))})"
+
+
+class StockExceptionEvent(models.Model):
+    """
+    Audit trail for a shortage: who did what to it, and when.
+
+    Picking itself is already recorded in PickEvent; this covers everything
+    that happens to the shortage afterwards - reporting it, ordering from the
+    supplier, receiving stock, releasing the order, writing it off. Without it
+    nobody could answer "who cleared this and when", which is exactly how
+    short items were going missing unnoticed.
+    """
+    MARKED_SHORT = 'marked_short'
+    ORDERED = 'ordered'
+    RECEIVED = 'received'
+    RESOLVED = 'resolved'
+    RELEASED = 'released'
+    UNRELEASED = 'unreleased'
+    DISMISSED = 'dismissed'
+    REOPENED = 'reopened'
+
+    ACTION_CHOICES = [
+        (MARKED_SHORT, 'Marked short'),
+        (ORDERED, 'Ordered from supplier'),
+        (RECEIVED, 'Stock received'),
+        (RESOLVED, 'Fully received'),
+        (RELEASED, 'Order released to ship without it'),
+        (UNRELEASED, 'Release undone'),
+        (DISMISSED, 'Written off as not needed'),
+        (REOPENED, 'Reopened'),
+    ]
+
+    exception = models.ForeignKey(
+        StockException, on_delete=models.CASCADE, related_name='events',
+    )
+    action = models.CharField(max_length=20, choices=ACTION_CHOICES, db_index=True)
+    qty = models.IntegerField(null=True, blank=True)
+    detail = models.CharField(max_length=255, blank=True, default='')
+    user = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='stock_exception_events',
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = 'stock_exception_events'
+        ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['exception', '-created_at']),
+        ]
+
+    def __str__(self):
+        who = self.user.username if self.user else 'system'
+        return f"{self.exception.sku} {self.get_action_display()} by {who}"
 
 
 class ItemIssue(models.Model):
@@ -744,6 +833,15 @@ class ProductionJob(models.Model):
     instructions = models.TextField(blank=True, default='')
     notes = models.TextField(blank=True, default='')
     due_date = models.DateField(null=True, blank=True)
+
+    # Every job used to read simply "Waiting", which told nobody anything.
+    # These answer the two questions actually asked of a special order: has it
+    # been ordered, and what is holding it up.
+    ordered_from_supplier = models.BooleanField(default=False, db_index=True)
+    ordered_at = models.DateTimeField(null=True, blank=True)
+    supplier = models.CharField(max_length=120, blank=True, default='')
+    # Short phrase shown on the card: "waiting on engraver", "artwork approval"
+    waiting_on = models.CharField(max_length=160, blank=True, default='')
 
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)

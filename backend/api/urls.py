@@ -63,6 +63,8 @@ urlpatterns = [
     path('production/send', views.send_to_production_view, name='send-to-production'),
     path('production/<int:job_id>/ready', views.production_mark_ready_view, name='production-ready'),
     path('production/<int:job_id>/stage', views.production_update_stage_view, name='production-stage'),
+    path('production/<int:job_id>/update', views.production_update_job_view, name='production-update'),
+    path('order-items/<int:item_id>/mark-special', views.mark_item_special_view, name='mark-item-special'),
     path('orders/<int:order_id>/ship-without-production',
          views.ship_without_production_view, name='ship-without-production'),
     
@@ -75,6 +77,9 @@ urlpatterns = [
     path('out-of-stock/<int:exception_id>/resolve', views.resolve_stock_exception_view, name='resolve-stock-exception'),
     path('out-of-stock/<int:exception_id>/toggle-ordered', views.toggle_ordered_from_company_view, name='toggle-ordered-from-company'),
     path('out-of-stock/<int:exception_id>/toggle-na-cancel', views.toggle_na_cancel_view, name='toggle-na-cancel'),
+    path('out-of-stock/<int:exception_id>/dismiss', views.dismiss_stock_exception_view, name='dismiss-stock-exception'),
+    path('out-of-stock/<int:exception_id>/reopen', views.reopen_stock_exception_view, name='reopen-stock-exception'),
+    path('out-of-stock/<int:exception_id>/history', views.stock_exception_history_view, name='stock-exception-history'),
     
     # ============================================================================
     # Item Issues (inaccurate catalog data)
@@ -103,6 +108,7 @@ urlpatterns = [
     path('webhooks/shipstation/<str:token>', views.shipstation_webhook_view,
          name='shipstation-webhook'),
     path('orders/cancelled', views.cancelled_orders_list_view, name='cancelled-orders'),
+    path('orders/<int:order_id>/mark-shipped', views.mark_order_shipped_view, name='mark-order-shipped'),
     path('orders/<int:order_id>/confirm-restock', views.confirm_restock_view,
          name='confirm-restock'),
 

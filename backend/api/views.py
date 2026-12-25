@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 from .models import (
     User, Product, Order, OrderItem, PickEvent,
     StockException, APIConfiguration, EmailSMSSettings, SyncLog, ItemIssue,
-    Bin, BinAssignment, ProductionJob,
+    Bin, BinAssignment, ProductionJob, StockExceptionEvent,
 )
 from .serializers import (
     UserSerializer, UserCreateSerializer, LoginSerializer,
@@ -502,7 +502,10 @@ def stock_exceptions_list_view(request):
         from_date=from_date_obj,
         to_date=to_date_obj
     )
-    
+    # last_action reads the newest event per row; without this the list costs
+    # one extra query per shortage.
+    exceptions = exceptions.prefetch_related('events__user')
+
     serializer = StockExceptionSerializer(exceptions, many=True)
     return Response(serializer.data)
 
@@ -512,7 +515,9 @@ def stock_exceptions_list_view(request):
 def stock_exceptions_export_view(request):
     """Export stock exceptions to CSV, respecting active filters from the UI"""
     # Always export unresolved exceptions only
-    exceptions = StockException.objects.filter(na_cancel=False,resolved=False).order_by('-timestamp')
+    # Matches the Out of Stock page: an item released so its order could ship
+    # is still owed to a customer, so it belongs in the export.
+    exceptions = StockException.objects.filter(dismissed=False, resolved=False).order_by('-timestamp')
 
     # --- Date range filter ---
     from_date = request.query_params.get('from_date')
@@ -539,6 +544,10 @@ def stock_exceptions_export_view(request):
         exceptions = exceptions.filter(ordered_from_company=True)
     elif status_filter == 'na_cancel':
         exceptions = exceptions.filter(na_cancel=True)
+    elif status_filter == 'released_not_ordered':
+        # The gap that let items disappear: the order went out without them
+        # and nobody ever ordered a replacement.
+        exceptions = exceptions.filter(na_cancel=True, ordered_from_company=False)
     elif status_filter == 'remaining':
         exceptions = exceptions.filter(ordered_from_company=False, na_cancel=False)
 
@@ -1231,12 +1240,61 @@ def revert_to_picking_view(request, order_id):
         order.tracking_number = ''
         order.carrier = ''
         
-        # Reset all items to unpicked state
+        # Reset all items to unpicked state.
+        #
+        # qty_short has to go back too. Left in place, the line is invisible
+        # everywhere: the pick list skips it because qty_remaining is zero,
+        # and the Out of Stock page skips it because its shortage was closed.
+        # That is why reverted orders came back with items showing nowhere.
+        restored_short = 0
+        shorted_skus = set()
         for item in order.items.all():
+            fields = ['qty_picked', 'updated_at']
             item.qty_picked = 0
-            item.save(update_fields=['qty_picked', 'updated_at'])
-        
-        order.save(update_fields=['status', 'ready_to_pack', 'packed_at', 'packed_by', 'updated_at'])
+            if item.qty_short:
+                restored_short += item.qty_short
+                shorted_skus.add(item.sku)
+                item.qty_short = 0
+                fields.insert(1, 'qty_short')
+            item.save(update_fields=fields)
+
+        # Any shortage that was written off or released for these lines has to
+        # come back as well, otherwise nobody is told to chase the stock again.
+        #
+        # Narrowed by SKU in the database, then matched exactly in Python:
+        # order_numbers is a JSON list, and a `contains` lookup on it is not
+        # portable across backends, while `icontains` would match order 1234
+        # when looking for 123.
+        reopened = 0
+        if restored_short:
+            candidates = StockException.objects.filter(
+                sku__in=shorted_skus,
+            ).filter(Q(dismissed=True) | Q(resolved=True) | Q(na_cancel=True))
+            stale = [
+                exc for exc in candidates
+                if order.number in [str(n) for n in (exc.order_numbers or [])]
+            ]
+            for exc in stale:
+                exc.dismissed = False
+                exc.dismissed_at = None
+                exc.dismissed_by = None
+                exc.resolved = False
+                exc.na_cancel = False
+                exc.save(update_fields=[
+                    'dismissed', 'dismissed_at', 'dismissed_by', 'resolved', 'na_cancel',
+                ])
+                StockExceptionService._log(
+                    exc, request.user, StockExceptionEvent.REOPENED,
+                    detail=f"order {order.number} reverted to picking",
+                )
+                reopened += 1
+
+        # shipped_at/tracking/carrier are cleared above, so they must be saved
+        # too - leaving them out meant a reverted order still looked despatched.
+        order.save(update_fields=[
+            'status', 'ready_to_pack', 'packed_at', 'packed_by',
+            'shipped_at', 'tracking_number', 'carrier', 'updated_at',
+        ])
 
         # Back on the floor, so it needs somewhere to go again
         bin_obj, bin_message = BinService.assign(order, user=request.user)
@@ -1245,6 +1303,8 @@ def revert_to_picking_view(request, order_id):
             'message': f'Order {order.number} reverted to picking state',
             'bin': bin_obj.label if bin_obj else None,
             'bin_message': bin_message,
+            'units_restored_from_short': restored_short,
+            'shortages_reopened': reopened,
         })
         
     except Order.DoesNotExist:
@@ -1441,16 +1501,121 @@ class PickEventViewSet(viewsets.ReadOnlyModelViewSet):
         return queryset
 
 
+@extend_schema(
+    request={'application/json': {'type': 'object', 'properties': {
+        'qty_received': {'type': 'integer', 'description':
+                         'Units that arrived. Omit to record the whole shortage as received.'},
+    }}},
+    responses={200: {'message': 'string'}},
+)
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def resolve_stock_exception_view(request, exception_id):
-    """Mark a stock exception as resolved (back in stock)"""
-    success, message = StockExceptionService.resolve_exception(exception_id, request.user)
-    
+    """
+    Record stock arriving back.
+
+    Accepts a partial quantity, so a delivery of 2 against a shortage of 5
+    puts 2 units back on the pick list and leaves the shortage open for the
+    other 3, instead of writing the whole thing off.
+    """
+    qty_received = request.data.get('qty_received') if isinstance(request.data, dict) else None
+
+    success, message = StockExceptionService.resolve_exception(
+        exception_id, request.user, qty_received=qty_received,
+    )
+
     if success:
         return Response({'message': message}, status=status.HTTP_200_OK)
-    else:
-        return Response({'error': message}, status=status.HTTP_404_NOT_FOUND)
+    # A bad quantity is the caller's fault, not a missing record
+    code = status.HTTP_404_NOT_FOUND if 'not found' in message.lower() else status.HTTP_400_BAD_REQUEST
+    return Response({'error': message}, status=code)
+
+
+@extend_schema(
+    request={'application/json': {'type': 'object', 'properties': {
+        'reason': {'type': 'string'},
+    }}},
+    responses={200: {'message': 'string'}},
+)
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def dismiss_stock_exception_view(request, exception_id):
+    """
+    Write a shortage off as no longer needed, removing it from the list.
+
+    This is deliberately separate from releasing an order to ship without the
+    item: that leaves the item on the list, because it is still owed.
+    """
+    reason = (request.data.get('reason') or '').strip() if isinstance(request.data, dict) else ''
+    success, message = StockExceptionService.dismiss_exception(exception_id, request.user, reason)
+    if success:
+        return Response({'message': message}, status=status.HTTP_200_OK)
+    return Response({'error': message}, status=status.HTTP_404_NOT_FOUND)
+
+
+@extend_schema(responses={200: {'message': 'string'}})
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def reopen_stock_exception_view(request, exception_id):
+    """Put a written-off shortage back on the list."""
+    success, message = StockExceptionService.reopen_exception(exception_id, request.user)
+    if success:
+        return Response({'message': message}, status=status.HTTP_200_OK)
+    return Response({'error': message}, status=status.HTTP_404_NOT_FOUND)
+
+
+@extend_schema(responses={200: dict})
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def stock_exception_history_view(request, exception_id):
+    """
+    Who did what to this shortage, and when - newest first.
+
+    Combines the shortage's own audit trail with the pick events for the same
+    SKU on the same orders, so the whole life of the item reads in one place.
+    """
+    try:
+        exception = StockException.objects.prefetch_related('events__user').get(id=exception_id)
+    except StockException.DoesNotExist:
+        return Response({'error': 'Stock exception not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    entries = [
+        {
+            'at': event.created_at,
+            'action': event.action,
+            'action_label': event.get_action_display(),
+            'qty': event.qty,
+            'detail': event.detail,
+            'user': event.user.username if event.user else 'system',
+        }
+        for event in exception.events.all()
+    ]
+
+    picks = PickEvent.objects.filter(
+        order_item__sku=exception.sku,
+        order_item__order__number__in=exception.order_numbers,
+    ).select_related('user', 'order_item__order').order_by('-timestamp')[:100]
+
+    entries.extend({
+        'at': pick.timestamp,
+        'action': 'picked',
+        'action_label': 'Picked',
+        'qty': pick.qty,
+        'detail': f"order {pick.order_item.order.number}",
+        'user': pick.user.username if pick.user else 'system',
+    } for pick in picks)
+
+    entries.sort(key=lambda e: e['at'], reverse=True)
+
+    return Response({
+        'exception_id': exception.id,
+        'sku': exception.sku,
+        'product_title': exception.product_title,
+        'qty_short': exception.qty_short,
+        'qty_received': exception.qty_received,
+        'qty_outstanding': exception.qty_outstanding,
+        'history': entries,
+    })
 
 
 @api_view(['POST'])
@@ -1461,6 +1626,8 @@ def toggle_ordered_from_company_view(request, exception_id):
         exception = StockException.objects.get(id=exception_id)
         exception.ordered_from_company = not exception.ordered_from_company
         exception.save(update_fields=['ordered_from_company'])
+        if exception.ordered_from_company:
+            StockExceptionService._log(exception, request.user, StockExceptionEvent.ORDERED)
         
         status_text = "ordered from company" if exception.ordered_from_company else "not ordered yet"
         return Response({
@@ -1482,8 +1649,15 @@ def toggle_na_cancel_view(request, exception_id):
         exception = StockException.objects.get(id=exception_id)
         exception.na_cancel = not exception.na_cancel
         exception.save(update_fields=['na_cancel'])
+        StockExceptionService._log(
+            exception, request.user,
+            StockExceptionEvent.RELEASED if exception.na_cancel else StockExceptionEvent.UNRELEASED,
+        )
         
-        status_text = "N/A - Cancel" if exception.na_cancel else "active"
+        status_text = (
+            "released - order may ship without it (still on the shortage list)"
+            if exception.na_cancel else "not released"
+        )
         
         # If marking as cancelled, check if affected orders are now ready to pack
         orders_made_ready = []
@@ -2107,6 +2281,148 @@ def shipstation_webhook_view(request, token):
             'marked_shipped': result['marked_shipped'],
             'marked_cancelled': result['marked_cancelled'],
         })
+
+
+@extend_schema(
+    request={'application/json': {'type': 'object', 'properties': {
+        'stage': {'type': 'string'},
+        'waiting_on': {'type': 'string'},
+        'supplier': {'type': 'string'},
+        'notes': {'type': 'string'},
+        'instructions': {'type': 'string'},
+        'due_date': {'type': 'string'},
+        'ordered_from_supplier': {'type': 'boolean'},
+    }}},
+    responses={200: {'message': 'string'}},
+)
+@api_view(['PATCH', 'POST'])
+@permission_classes([IsAuthenticated])
+def production_update_job_view(request, job_id):
+    """
+    Update a special order's detail: what it is waiting on, whether it has
+    been ordered, who from, and when it is due.
+    """
+    try:
+        job = ProductionJob.objects.select_related('order_item__order').get(id=job_id)
+    except ProductionJob.DoesNotExist:
+        return Response({'error': 'Production job not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    payload = request.data if isinstance(request.data, dict) else {}
+    success, message = ProductionService.update_job(job, user=request.user, **payload)
+    if not success:
+        return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
+
+    job.refresh_from_db()
+    return Response({
+        'message': message,
+        'stage': job.stage,
+        'status_summary': ProductionService.describe_status(job),
+        'ordered_from_supplier': job.ordered_from_supplier,
+        'waiting_on': job.waiting_on,
+        'supplier': job.supplier,
+    })
+
+
+@extend_schema(
+    request={'application/json': {'type': 'object', 'properties': {
+        'kind': {'type': 'string'},
+        'instructions': {'type': 'string'},
+        'flag_product': {'type': 'boolean'},
+    }}},
+    responses={200: {'message': 'string'}},
+)
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def mark_item_special_view(request, item_id):
+    """
+    Mark one order line as a special item by hand.
+
+    Detection by title and category misses things; anything missed gets
+    picked as ordinary stock and then cancelled when it is not on the shelf.
+    """
+    try:
+        item = OrderItem.objects.select_related('order', 'product').get(id=item_id)
+    except OrderItem.DoesNotExist:
+        return Response({'error': 'Order item not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    payload = request.data if isinstance(request.data, dict) else {}
+    success, message = ProductionService.mark_item_special(
+        item, user=request.user,
+        kind=payload.get('kind'),
+        instructions=(payload.get('instructions') or '').strip(),
+        flag_product=payload.get('flag_product', True) is not False,
+    )
+    if not success:
+        return Response({'error': message}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({'message': message})
+
+
+@extend_schema(
+    request={'application/json': {'type': 'object', 'properties': {
+        'tracking_number': {'type': 'string'},
+        'carrier': {'type': 'string'},
+    }}},
+    responses={200: {'message': 'string'}},
+)
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def mark_order_shipped_view(request, order_id):
+    """
+    Close an order that has already gone out, without emailing the customer.
+
+    Deliberately silent: no notification is sent from here. Orders that
+    shipped days ago should not trigger a "your order is on its way" message,
+    which is why packing and notifying stay separate actions.
+
+    ShipStation normally does this automatically. This covers the cases it
+    cannot see - an order carried out by hand, collected in store, or sent
+    before the integration was switched on.
+    """
+    try:
+        order = Order.objects.get(id=order_id)
+    except Order.DoesNotExist:
+        return Response({'error': 'Order not found'}, status=status.HTTP_404_NOT_FOUND)
+
+    if order.status == 'shipped':
+        return Response({'message': f'Order {order.number} is already marked shipped'})
+
+    if order.status == 'cancelled':
+        return Response(
+            {'error': 'Cancelled orders cannot be marked shipped'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    payload = request.data if isinstance(request.data, dict) else {}
+    order.status = 'shipped'
+    order.ready_to_pack = False
+    order.shipped_at = timezone.now()
+    if not order.packed_at:
+        order.packed_at = order.shipped_at
+    if not order.packed_by:
+        order.packed_by = request.user
+    tracking = str(payload.get('tracking_number') or '').strip()
+    carrier = str(payload.get('carrier') or '').strip()
+    if tracking:
+        order.tracking_number = tracking[:100]
+    if carrier:
+        order.carrier = carrier[:50]
+    order.save(update_fields=[
+        'status', 'ready_to_pack', 'shipped_at', 'packed_at', 'packed_by',
+        'tracking_number', 'carrier', 'updated_at',
+    ])
+
+    freed = BinService.release(order, reason='marked shipped by hand')
+    admitted = BinService.admit_orders(user=request.user).get('admitted', 0) if freed else 0
+
+    logger.info(
+        "Order %s marked shipped by %s (no email sent, bin freed: %s)",
+        order.number, request.user.username, freed,
+    )
+    return Response({
+        'message': f'Order {order.number} closed as shipped. No email was sent.',
+        'bin_freed': freed,
+        'orders_admitted': admitted,
+    })
 
 
 @extend_schema(

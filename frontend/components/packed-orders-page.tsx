@@ -1,9 +1,10 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { Package, User, Clock, Search, Calendar, Loader2, MoreVertical, RotateCcw } from "lucide-react"
+import { Package, User, Clock, Search, Calendar, Loader2, MoreVertical, RotateCcw, Truck } from "lucide-react"
 import { authService } from "@/services/auth.service"
 import { Button } from "@/components/ui/button"
+import { Badge } from "@/components/ui/badge"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -30,6 +31,11 @@ interface PackedOrder {
   id: number
   number: string
   customer_name: string
+  /** 'packed' or 'shipped' — both live on this tab */
+  status?: string
+  shipped_at?: string | null
+  tracking_number?: string
+  carrier?: string
   items_count?: number
   total_shipments: number
   current_shipment: number
@@ -55,6 +61,7 @@ export function PackedOrdersPage() {
   const [selectedOrderId, setSelectedOrderId] = useState<number | null>(null)
   const [selectedAction, setSelectedAction] = useState<'ready_to_pack' | 'open' | null>(null)
   const [changingState, setChangingState] = useState(false)
+  const [shippingId, setShippingId] = useState<number | null>(null)
 
   useEffect(() => {
     // Load with today's date filters
@@ -100,6 +107,27 @@ export function PackedOrdersPage() {
     setToDate("")
     setSearchTerm("")
     loadOrders()
+  }
+
+  // Closes an order that physically went out already. Deliberately silent:
+  // no "your order is on its way" email for something shipped days ago.
+  const handleMarkShipped = async (orderId: number, orderNumber: string) => {
+    if (!confirm(
+      `Close order ${orderNumber} as shipped?\n\n` +
+      `No email will be sent to the customer.`
+    )) return
+
+    try {
+      setShippingId(orderId)
+      const res = await ordersService.markShipped(orderId)
+      toast.success(res.message)
+      await loadOrders({ from_date: fromDate, to_date: toDate, search: searchTerm })
+    } catch (error: any) {
+      console.error('Failed to mark shipped:', error)
+      toast.error('Failed to close order: ' + (error.response?.data?.error || error.message))
+    } finally {
+      setShippingId(null)
+    }
   }
 
   const handleActionClick = (orderId: number, action: 'ready_to_pack' | 'open') => {
@@ -247,6 +275,12 @@ export function PackedOrdersPage() {
                 <div className="flex-1">
                   <div className="flex items-center gap-3 mb-2 flex-wrap">
                     <h3 className="text-lg font-bold text-foreground">#{order.number}</h3>
+                    {order.status === 'shipped' && (
+                      <Badge className="bg-emerald-600 hover:bg-emerald-600 text-white gap-1">
+                        <Truck className="h-3 w-3" />
+                        Shipped{order.tracking_number ? ` · ${order.tracking_number}` : ''}
+                      </Badge>
+                    )}
                     <span className="text-xs bg-green-100 text-green-800 px-2 py-1 rounded-full">
                       Packed
                     </span>
@@ -301,6 +335,21 @@ export function PackedOrdersPage() {
                         <RotateCcw className="h-3 w-3" />
                         <span>Picking</span>
                       </Button>
+                      {order.status !== 'shipped' && (
+                        <Button
+                          onClick={() => handleMarkShipped(order.id, order.number)}
+                          disabled={shippingId === order.id}
+                          variant="outline"
+                          size="sm"
+                          className="flex items-center gap-1 text-emerald-700 border-emerald-300 hover:bg-emerald-50"
+                          title="Close this order as shipped. No email is sent."
+                        >
+                          {shippingId === order.id
+                            ? <Loader2 className="h-3 w-3 animate-spin" />
+                            : <Truck className="h-3 w-3" />}
+                          <span>Shipped</span>
+                        </Button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -310,6 +359,12 @@ export function PackedOrdersPage() {
               <div className="sm:hidden space-y-3">
                 <div className="flex items-center gap-2 mb-2 flex-wrap">
                   <h3 className="text-lg font-bold text-foreground">#{order.number}</h3>
+                    {order.status === 'shipped' && (
+                      <Badge className="bg-emerald-600 hover:bg-emerald-600 text-white gap-1">
+                        <Truck className="h-3 w-3" />
+                        Shipped{order.tracking_number ? ` · ${order.tracking_number}` : ''}
+                      </Badge>
+                    )}
                   <span className="text-xs bg-green-100 text-green-800 px-2 py-1 rounded-full">
                     Packed
                   </span>
@@ -356,6 +411,19 @@ export function PackedOrdersPage() {
                       <RotateCcw className="h-4 w-4" />
                       <span>Picking</span>
                     </Button>
+                    {order.status !== 'shipped' && (
+                      <Button
+                        onClick={() => handleMarkShipped(order.id, order.number)}
+                        disabled={shippingId === order.id}
+                        variant="outline"
+                        className="flex-1 flex items-center justify-center gap-2 text-emerald-700 border-emerald-300"
+                      >
+                        {shippingId === order.id
+                          ? <Loader2 className="h-4 w-4 animate-spin" />
+                          : <Truck className="h-4 w-4" />}
+                        <span>Shipped</span>
+                      </Button>
+                    )}
                   </div>
                 )}
               </div>

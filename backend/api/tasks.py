@@ -35,7 +35,9 @@ def sync_orders_task():
 
             # New orders just landed. Open production jobs first so made-to-order
             # lines never reach the pick list, then fill any bin space.
-            from .services import BinService, ProductionService, ShipStationService
+            from .services import (
+                BinService, ProductionService, ShipStationService, StockExceptionService,
+            )
             production = ProductionService.auto_open_jobs()
 
             # Orders that have physically shipped must leave the floor before
@@ -61,6 +63,20 @@ def sync_orders_task():
             # have to be corrected before any new order is placed against them
             reconciled = BinService.reconcile()
             admission = BinService.admit_orders()
+
+            # Orders that just shipped or were cancelled must stop holding
+            # shortages open, or the Out of Stock list keeps asking staff to
+            # reorder items nobody is waiting for any more.
+            try:
+                shortages = StockExceptionService.close_finished_orders()
+                if shortages['refs_removed'] or shortages['exceptions_closed']:
+                    logger.info(
+                        f"Shortage cleanup: {shortages['refs_removed']} stale order ref(s) "
+                        f"removed, {shortages['exceptions_closed']} shortage(s) closed"
+                    )
+            except Exception as e:
+                logger.error(f"Shortage cleanup failed, sync continuing: {e}", exc_info=True)
+                shortages = {'error': str(e)}
             if reconciled['corrected'] or reconciled['orphans_cleared']:
                 logger.info(
                     f"Bin reconcile after sync: {reconciled['corrected']} corrected, "
@@ -79,6 +95,7 @@ def sync_orders_task():
                 'bin_reconcile': reconciled,
                 'production': production,
                 'shipstation': shipstation,
+                'shortage_cleanup': shortages,
             }
         else:
             logger.error(f"Scheduled sync failed: {message}")

@@ -96,6 +96,11 @@ export function SpecialItemsPage() {
   const handleStart = (job: ProductionJob) =>
     runAction(job, () => productionService.setStage(job.id, 'in_progress'), false)
 
+  // Detail edits keep the job on screen - it has not left this stage, it just
+  // now says what it is waiting on.
+  const handleUpdate = (job: ProductionJob, fields: Parameters<typeof productionService.updateJob>[1]) =>
+    runAction(job, () => productionService.updateJob(job.id, fields), false)
+
   const handleReady = (job: ProductionJob) =>
     runAction(job, () => productionService.markReady(job.id), true)
 
@@ -246,6 +251,15 @@ export function SpecialItemsPage() {
                         </Badge>
                         {stageBadge(job)}
                         {waitBadge(job.days_waiting)}
+                        {job.ordered_from_supplier ? (
+                          <Badge variant="outline" className="border-emerald-500 text-emerald-700">
+                            Ordered{job.supplier ? ` — ${job.supplier}` : ''}
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" className="border-amber-500 text-amber-700">
+                            Not ordered
+                          </Badge>
+                        )}
                         {job.blocking_only && (
                           <Badge variant="outline" className="border-violet-500 text-violet-600 dark:text-violet-400">
                             Only this is holding the order
@@ -278,6 +292,47 @@ export function SpecialItemsPage() {
                       {job.notes && (
                         <p className="text-xs text-muted-foreground italic">{job.notes}</p>
                       )}
+
+                      {/* One actionable line instead of a bare "Waiting" */}
+                      <p className="text-sm font-medium text-foreground pt-1">
+                        {job.status_summary}
+                      </p>
+
+                      {/* Let staff say what it is blocked on, without leaving the page */}
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <Input
+                          defaultValue={job.waiting_on}
+                          placeholder="Waiting on…"
+                          className="h-8 w-44 text-xs"
+                          onBlur={(e) => {
+                            const value = e.target.value.trim()
+                            if (value !== (job.waiting_on || '')) {
+                              handleUpdate(job, { waiting_on: value })
+                            }
+                          }}
+                        />
+                        <Input
+                          defaultValue={job.supplier}
+                          placeholder="Supplier"
+                          className="h-8 w-36 text-xs"
+                          onBlur={(e) => {
+                            const value = e.target.value.trim()
+                            if (value !== (job.supplier || '')) {
+                              handleUpdate(job, { supplier: value })
+                            }
+                          }}
+                        />
+                        <Button
+                          size="sm"
+                          variant={job.ordered_from_supplier ? 'secondary' : 'outline'}
+                          className="h-8 text-xs"
+                          onClick={() => handleUpdate(job, {
+                            ordered_from_supplier: !job.ordered_from_supplier,
+                          })}
+                        >
+                          {job.ordered_from_supplier ? 'Mark not ordered' : 'Mark ordered'}
+                        </Button>
+                      </div>
                     </div>
 
                     <div className="flex md:flex-col gap-2 flex-wrap md:w-44 flex-shrink-0">

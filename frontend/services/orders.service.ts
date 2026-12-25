@@ -26,6 +26,23 @@ export const ordersService = {
     return response.data;
   },
 
+  /**
+   * Close an order that has already gone out. Sends no email to the customer -
+   * an order that shipped days ago should not trigger "your order is on its way".
+   */
+  async markShipped(orderId: number, tracking?: { tracking_number?: string; carrier?: string }) {
+    const response = await api.post(`/orders/${orderId}/mark-shipped`, tracking || {});
+    return response.data;
+  },
+
+  /** Flag one order line as a special/made-to-order item by hand */
+  async markItemSpecial(itemId: number, body?: {
+    kind?: string; instructions?: string; flag_product?: boolean;
+  }) {
+    const response = await api.post(`/order-items/${itemId}/mark-special`, body || {});
+    return response.data;
+  },
+
   async changeOrderState(orderId: number, state: 'open' | 'ready_to_pack' | 'packed') {
     const response = await api.post(`/orders/${orderId}/change-state`, { state });
     return response.data;

@@ -352,6 +352,14 @@ class ProductionService:
                 'instructions': job.instructions,
                 'notes': job.notes,
                 'due_date': job.due_date,
+                # Everything below answers the two questions a special order
+                # actually raises: has it been ordered, and what is holding
+                # it up. Before this every job just read "Waiting".
+                'ordered_from_supplier': job.ordered_from_supplier,
+                'ordered_at': job.ordered_at,
+                'supplier': job.supplier,
+                'waiting_on': job.waiting_on,
+                'status_summary': ProductionService.describe_status(job),
                 'days_waiting': job.days_waiting,
                 'created_at': job.created_at,
                 'ready_at': job.ready_at,
@@ -376,6 +384,113 @@ class ProductionService:
                 ),
             })
         return result
+
+    @staticmethod
+    @transaction.atomic
+    def mark_item_special(item: OrderItem, user=None, kind: str = None,
+                          instructions: str = '', flag_product: bool = True) -> Tuple[bool, str]:
+        """
+        Flag one order line as a special item by hand.
+
+        The title and category rules catch most made-to-order goods, but not
+        all, and anything missed is picked as ordinary stock and then
+        cancelled when it cannot be found. This is the manual escape hatch.
+
+        With flag_product set, the product itself is marked too, so future
+        orders for the same thing are caught automatically.
+        """
+        existing = item.production_jobs.filter(
+            stage__in=[ProductionJob.WAITING, ProductionJob.IN_PROGRESS]
+        ).first()
+        if existing:
+            return False, f"{item.sku} is already a special item"
+
+        qty = item.qty_remaining
+        if qty <= 0:
+            qty = max(item.qty_ordered - item.qty_picked, 0)
+        if qty <= 0:
+            return False, f"Nothing left on {item.sku} to send to production"
+
+        job, message = ProductionService.send_to_production(
+            order_item=item, qty=qty, kind=kind or ProductionJob.OTHER,
+            instructions=instructions, user=user,
+        )
+        if job is None:
+            return False, message
+
+        item.manually_marked_special = True
+        item.save(update_fields=['manually_marked_special', 'updated_at'])
+
+        if flag_product and item.product_id and not item.product.is_production_item:
+            item.product.is_production_item = True
+            item.product.save(update_fields=['is_production_item'])
+
+        logger.info(f"{item.sku} on order {item.order.number} marked special by {user}")
+        return True, message
+
+    @staticmethod
+    def describe_status(job: ProductionJob) -> str:
+        """
+        One line a person can act on, instead of the bare word "Waiting".
+
+        Reads the job in priority order: what it is blocked on, whether it has
+        been ordered, and how long it has been sitting.
+        """
+        if job.stage == ProductionJob.READY:
+            return 'Ready to pack'
+        if job.stage == ProductionJob.CANCELLED:
+            return 'Cancelled'
+
+        if job.waiting_on:
+            base = f"Waiting on {job.waiting_on}"
+        elif job.stage == ProductionJob.IN_PROGRESS:
+            base = 'Being made'
+        elif job.ordered_from_supplier:
+            who = job.supplier or 'supplier'
+            base = f"Ordered from {who}"
+        else:
+            base = 'Not ordered yet'
+
+        days = job.days_waiting
+        if days:
+            base += f" — {days} day{'s' if days != 1 else ''}"
+        if job.due_date:
+            base += f", due {job.due_date:%-d %b}"
+        return base
+
+    @staticmethod
+    def update_job(job: ProductionJob, user=None, **fields) -> Tuple[bool, str]:
+        """Update the detail on one special order. Only named fields change."""
+        allowed = ('stage', 'waiting_on', 'supplier', 'notes', 'instructions',
+                   'due_date', 'ordered_from_supplier')
+        changed = []
+        for name in allowed:
+            if name not in fields or fields[name] is None:
+                continue
+            value = fields[name]
+            if name == 'stage' and value not in dict(ProductionJob.STAGE_CHOICES):
+                return False, f"Unknown stage '{value}'"
+            if name == 'ordered_from_supplier':
+                value = bool(value)
+                if value and not job.ordered_at:
+                    job.ordered_at = timezone.now()
+                    changed.append('ordered_at')
+                elif not value:
+                    job.ordered_at = None
+                    changed.append('ordered_at')
+            setattr(job, name, value)
+            changed.append(name)
+
+        if not changed:
+            return False, 'Nothing to update'
+
+        if 'stage' in changed and job.stage == ProductionJob.READY:
+            return ProductionService.mark_ready(job, user=user)
+
+        changed.append('updated_at')
+        job.save(update_fields=list(dict.fromkeys(changed)))
+        logger.info(f"Production job {job.id} updated by {user}: {sorted(set(changed))}")
+        return True, ProductionService.describe_status(job)
 
     @staticmethod
     def get_stats() -> Dict[str, int]:

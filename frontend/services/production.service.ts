@@ -29,6 +29,14 @@ export interface ProductionJob {
   category: string;
   /** True when everything else in the order is done and only this is holding it up */
   blocking_only: boolean;
+  /** Has it been ordered from the maker/supplier yet */
+  ordered_from_supplier: boolean;
+  ordered_at: string | null;
+  supplier: string;
+  /** Short phrase: what this job is blocked on */
+  waiting_on: string;
+  /** One actionable line, instead of a bare "Waiting" */
+  status_summary: string;
 }
 
 export interface ProductionStats {
@@ -51,6 +59,20 @@ export const productionService = {
 
   async getStats(): Promise<ProductionStats> {
     const response = await api.get('/production/stats');
+    return response.data;
+  },
+
+  /** Update what a special order is waiting on, and whether it's been ordered */
+  async updateJob(jobId: number, fields: {
+    stage?: ProductionStage;
+    waiting_on?: string;
+    supplier?: string;
+    notes?: string;
+    instructions?: string;
+    due_date?: string;
+    ordered_from_supplier?: boolean;
+  }) {
+    const response = await api.patch(`/production/${jobId}/update`, fields);
     return response.data;
   },
 

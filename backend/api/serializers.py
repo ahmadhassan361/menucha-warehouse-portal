@@ -158,6 +158,12 @@ class StockExceptionSerializer(serializers.ModelSerializer):
     image_url = serializers.SerializerMethodField()
     book_binding = serializers.SerializerMethodField()
     book_binding_details = serializers.SerializerMethodField()
+    # Units still owed after any partial delivery
+    qty_outstanding = serializers.IntegerField(read_only=True)
+    dismissed_by_name = serializers.CharField(
+        source='dismissed_by.username', read_only=True, default=None,
+    )
+    last_action = serializers.SerializerMethodField()
 
     class Meta:
         model = StockException
@@ -165,10 +171,26 @@ class StockExceptionSerializer(serializers.ModelSerializer):
             'id', 'sku', 'product_title', 'category', 'qty_short',
             'order_numbers', 'reported_by', 'reported_by_name',
             'timestamp', 'resolved', 'ordered_from_company', 'na_cancel', 'notes',
+            'qty_received', 'qty_outstanding', 'dismissed', 'dismissed_at',
+            'dismissed_by_name', 'last_action',
             'vendor_name', 'variation_details', 'image_url',
             'book_binding', 'book_binding_details'
         ]
-        read_only_fields = ['id', 'timestamp']
+        read_only_fields = ['id', 'timestamp', 'qty_outstanding', 'last_action']
+
+    def get_last_action(self, obj):
+        """Most recent thing that happened to this shortage, for the list row."""
+        event = obj.events.all()[:1]
+        event = event[0] if event else None
+        if not event:
+            return None
+        return {
+            'action': event.action,
+            'label': event.get_action_display(),
+            'user': event.user.username if event.user else 'system',
+            'at': event.created_at,
+            'qty': event.qty,
+        }
 
     def get_book_binding(self, obj):
         """Whether any of the shorted orders asked for this SKU to be bound"""

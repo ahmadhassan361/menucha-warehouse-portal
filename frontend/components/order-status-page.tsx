@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
-import { Search, RefreshCw, ChevronDown, ChevronUp, Package, CheckCircle, AlertTriangle, Clock, User, Loader2, X, Save } from "lucide-react"
+import { Search, RefreshCw, ChevronDown, ChevronUp, Package, CheckCircle, AlertTriangle, Clock, User, Loader2, X, Save, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
@@ -11,7 +11,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Checkbox } from "@/components/ui/checkbox"
 import { Progress } from "@/components/ui/progress"
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog"
-import { orderStatusService, OrderStatus } from "@/services/order-status.service"
+import { orderStatusService, OrderStatus, OrderItemStatus } from "@/services/order-status.service"
+import { ordersService } from "@/services/orders.service"
 import { SplitOrderDialog } from "@/components/split-order-dialog"
 import { BinBadge } from "@/components/bin-badge"
 import { toast } from "sonner"
@@ -28,6 +29,7 @@ export function OrderStatusPage() {
   const [editingMessages, setEditingMessages] = useState<Record<number, string>>({})
   const [savingOrders, setSavingOrders] = useState<Set<number>>(new Set())
   const [previewImage, setPreviewImage] = useState<string | null>(null)
+  const [markingSpecial, setMarkingSpecial] = useState<Set<number>>(new Set())
   const [previewTitle, setPreviewTitle] = useState<string>("")
   const [splitDialogOpen, setSplitDialogOpen] = useState(false)
   const [selectedOrderForSplit, setSelectedOrderForSplit] = useState<OrderStatus | null>(null)
@@ -36,7 +38,7 @@ export function OrderStatusPage() {
     loadOrders()
     
     // Poll for updates every 30 seconds
-    const interval = setInterval(loadOrders, 30000)
+    const interval = setInterval(() => loadOrders({ silent: true }), 30000)
     return () => clearInterval(interval)
   }, [statusFilter, sortBy, searchTerm])
 
@@ -48,9 +50,11 @@ export function OrderStatusPage() {
     }
   }, [sortBy])
 
-  const loadOrders = async () => {
+  const loadOrders = async ({ silent = false }: { silent?: boolean } = {}) => {
     try {
-      setLoading(true)
+      // Skipping the spinner keeps the list mounted, so the page stays where
+      // the user left it instead of jumping to the top after every action.
+      if (!silent) setLoading(true)
       const data = await orderStatusService.getOrderStatus({
         status: statusFilter,
         search: searchTerm || undefined,
@@ -63,7 +67,7 @@ export function OrderStatusPage() {
       console.error('Failed to load orders:', error)
       toast.error('Failed to load orders: ' + (error.response?.data?.message || error.message))
     } finally {
-      setLoading(false)
+      if (!silent) setLoading(false)
     }
   }
 
@@ -207,6 +211,41 @@ export function OrderStatusPage() {
     setSplitDialogOpen(true)
   }
 
+  // Flags a line as made-to-order so it leaves the pick list and appears on
+  // Special Items instead, and holds the order back until it is made.
+  const handleMarkSpecial = async (order: OrderStatus, item: OrderItemStatus) => {
+    const kind = prompt(
+      `Mark "${item.title}" as a special item?\n\n` +
+      `Type: stamp, engraving, binding or other`,
+      'other',
+    )
+    if (kind === null) return
+    const clean = kind.trim().toLowerCase()
+    if (!['stamp', 'engraving', 'binding', 'other'].includes(clean)) {
+      toast.error('Type must be stamp, engraving, binding or other')
+      return
+    }
+    const instructions = prompt('Any instructions for whoever makes it? (optional)', '') ?? ''
+
+    setMarkingSpecial(prev => new Set(prev).add(item.id))
+    try {
+      const res = await ordersService.markItemSpecial(item.id, {
+        kind: clean,
+        instructions: instructions.trim(),
+      })
+      toast.success(res.message || `${item.sku} moved to Special Items`)
+      await loadOrders({ silent: true })
+    } catch (error: any) {
+      toast.error(error.response?.data?.error || error.message)
+    } finally {
+      setMarkingSpecial(prev => {
+        const next = new Set(prev)
+        next.delete(item.id)
+        return next
+      })
+    }
+  }
+
   const handleConfirmSplit = async (itemBatches: { item_id: number; batch: number }[]) => {
     if (!selectedOrderForSplit) return
 
@@ -303,7 +342,7 @@ export function OrderStatusPage() {
           </SelectContent>
         </Select>
 
-        <Button onClick={loadOrders} variant="outline" size="sm" disabled={loading}>
+        <Button onClick={() => loadOrders()} variant="outline" size="sm" disabled={loading}>
           <RefreshCw className={`h-4 w-4 mr-2 ${loading ? 'animate-spin' : ''}`} />
           Refresh
         </Button>
@@ -513,6 +552,26 @@ export function OrderStatusPage() {
                                   <CheckCircle className="h-3 w-3 mr-1" />
                                   Picked
                                 </Badge>
+                              )}
+
+                              {/* Detection by title/category misses things, and a
+                                  missed made-to-order item gets picked as ordinary
+                                  stock and then cancelled. This is the manual catch. */}
+                              {item.qty_remaining > 0 && order.status !== 'packed'
+                                && order.status !== 'shipped' && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-6 px-2 text-xs text-violet-700 hover:bg-violet-50"
+                                  disabled={markingSpecial.has(item.id)}
+                                  onClick={() => handleMarkSpecial(order, item)}
+                                  title="This is made to order, not picked from a shelf"
+                                >
+                                  {markingSpecial.has(item.id)
+                                    ? <Loader2 className="h-3 w-3 animate-spin" />
+                                    : <Sparkles className="h-3 w-3 mr-1" />}
+                                  Special
+                                </Button>
                               )}
 
                               {order.total_shipments > 1 && (
