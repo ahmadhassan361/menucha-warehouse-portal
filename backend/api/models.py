@@ -135,6 +135,17 @@ class Order(models.Model):
         related_name='restocked_orders',
     )
     
+    # Tags as they are set in ShipStation, e.g. EXPRESS, GIFT NOTE, LOCAL
+    # DELIVERY. Stored as [{"id": int, "name": str, "color": "#RRGGBB"}] so the
+    # warehouse screens can show any of them without another API round trip,
+    # and so a tag that is renamed in ShipStation still reads correctly here.
+    shipstation_tags = models.JSONField(default=list, blank=True)
+
+    # Denormalised from the tags above: this order was paid for fast shipping
+    # and should be picked and packed ahead of the queue. Kept as its own
+    # column so the pick list can filter and sort on it in the database.
+    is_express = models.BooleanField(default=False, db_index=True)
+
     # Customer communication fields
     customer_message = models.TextField(blank=True, default='')
     email_sent = models.BooleanField(default=False)

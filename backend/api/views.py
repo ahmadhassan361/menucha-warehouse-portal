@@ -319,7 +319,10 @@ def ready_to_pack_list_view(request):
     orders = Order.objects.filter(
         ready_to_pack=True,
         status='ready_to_pack'
-    ).select_related('current_bin').prefetch_related('items').order_by('created_at')
+    ).select_related('current_bin').prefetch_related('items').order_by(
+        # Rush orders get packed first, then oldest first as before.
+        '-is_express', 'created_at',
+    )
 
     serializer = OrderSerializer(orders, many=True)
     return Response(serializer.data)
@@ -1779,7 +1782,8 @@ def order_status_list_view(request):
     orders = orders.select_related('current_bin').prefetch_related(
         'items__product',
         'items__pick_events__user'
-    ).order_by('created_at')
+    # Rush orders first, then oldest first as before.
+    ).order_by('-is_express', 'created_at')
     
     # Build detailed response
     result = []
@@ -1829,6 +1833,11 @@ def order_status_list_view(request):
             'email_sent': order.email_sent,
             'bin_label': order.current_bin.label if order.current_bin_id else None,
             'bin_kind': order.current_bin.kind if order.current_bin_id else None,
+            'shipped_at': order.shipped_at,
+            'tracking_number': order.tracking_number,
+            'carrier': order.carrier,
+            'is_express': order.is_express,
+            'shipstation_tags': order.shipstation_tags,
             'items': items_data,
             'progress': {
                 'total_items': total_items,

@@ -263,3 +263,13 @@ SHIPSTATION_SYNC_CANCELLATIONS = config('SHIPSTATION_SYNC_CANCELLATIONS', defaul
 SHIPSTATION_WEBHOOK_TOKEN = config('SHIPSTATION_WEBHOOK_TOKEN', default='')
 # Public HTTPS base URL of this server, used when registering the webhook.
 SHIPSTATION_WEBHOOK_BASE_URL = config('SHIPSTATION_WEBHOOK_BASE_URL', default='')
+
+# Tag names that mean "this order is paid for speed, pick it first". Matched
+# case-insensitively and trimmed, because the tags are typed by hand in
+# ShipStation and several already carry stray spaces. Override in .env as a
+# comma separated list if the warehouse starts using a different word.
+SHIPSTATION_EXPRESS_TAGS = [
+    t.strip().lower()
+    for t in config('SHIPSTATION_EXPRESS_TAGS', default='express,priority', cast=Csv())
+    if t.strip()
+]

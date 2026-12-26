@@ -277,6 +277,7 @@ class ShipStationService:
             'with_tracking': 0, 'bins_freed': 0, 'awaiting_restock': 0,
             'skipped_not_live': 0, 'skipped_part_shipped': [],
             'admitted': 0, 'errors': [], 'dry_run': dry_run,
+            'tags_updated': 0, 'express_now': 0,
         }
 
     @classmethod
@@ -455,6 +456,108 @@ class ShipStationService:
             logger.info("Order %s cancelled in ShipStation (nothing picked)", order.number)
 
     @classmethod
+    def fetch_tag_names(cls) -> Dict[int, dict]:
+        """
+        The tag id -> {name, color} lookup for the account.
+
+        Orders carry only tagIds, so this has to be fetched to turn 118742 into
+        "EXPRESS". It is one small call and the list changes rarely.
+        """
+        rows = cls._get('/accounts/listtags')
+        if not isinstance(rows, list):
+            return {}
+        return {
+            int(row['tagId']): {
+                'id': int(row['tagId']),
+                'name': (row.get('name') or '').strip(),
+                'color': row.get('color') or '',
+            }
+            for row in rows
+            if row.get('tagId') is not None
+        }
+
+    @classmethod
+    def _is_express(cls, tags) -> bool:
+        """True when any tag on the order is one of the configured express tags."""
+        wanted = {
+            t.strip().lower()
+            for t in getattr(settings, 'SHIPSTATION_EXPRESS_TAGS', ['express'])
+        }
+        return any((tag.get('name') or '').strip().lower() in wanted for tag in tags)
+
+    @classmethod
+    def sync_tags(cls, result: Optional[dict] = None, dry_run: bool = False) -> dict:
+        """
+        Copy ShipStation tags onto the orders that are still on the floor.
+
+        Only live orders are touched: a tag on an order that already shipped
+        changes nothing in the warehouse, and reading every order would burn
+        the rate limit for no gain.
+
+        Tags are what the office already uses to mark an order as urgent, so
+        this is what drives the express flag on the pick list.
+        """
+        if result is None:
+            result = cls._blank_result(dry_run)
+
+        live = {
+            order.number: order
+            for order in Order.objects.filter(status__in=cls.LIVE_STATUSES)
+        }
+        if not live:
+            return result
+
+        try:
+            lookup = cls.fetch_tag_names()
+        except Exception as exc:  # noqa: BLE001
+            # Tags are a nicety. Losing them must never cost us the shipped and
+            # cancelled updates that run in the same sync.
+            logger.warning("ShipStation tag sync skipped: %s", exc)
+            result['errors'].append(f"Tag sync skipped: {exc}")
+            return result
+
+        seen: Dict[str, list] = {}
+        try:
+            for state in ('awaiting_shipment', 'on_hold'):
+                for order in cls._paginate('/orders', 'orders', orderStatus=state):
+                    number = str(order.get('orderNumber') or '').strip()
+                    if not number or number not in live:
+                        continue
+                    seen[number] = [
+                        lookup[int(tid)]
+                        for tid in (order.get('tagIds') or [])
+                        if int(tid) in lookup
+                    ]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("ShipStation tag sync failed: %s", exc)
+            result['errors'].append(f"Tag sync failed: {exc}")
+            return result
+
+        changed = 0
+        express = 0
+        for number, order in live.items():
+            # An order ShipStation did not return has no tags there any more,
+            # so clearing it is correct - that is how a tag gets removed.
+            tags = seen.get(number, [])
+            flag = cls._is_express(tags)
+            if flag:
+                express += 1
+            if order.shipstation_tags == tags and order.is_express == flag:
+                continue
+            changed += 1
+            if dry_run:
+                continue
+            order.shipstation_tags = tags
+            order.is_express = flag
+            order.save(update_fields=['shipstation_tags', 'is_express', 'updated_at'])
+
+        result['tags_updated'] = changed
+        result['express_now'] = express
+        if changed:
+            logger.info("ShipStation tags: %d orders updated, %d express", changed, express)
+        return result
+
+    @classmethod
     def sync_shipped(cls, days: Optional[int] = None, dry_run: bool = False) -> dict:
         """
         Poll ShipStation and bring every order on the floor up to date.
@@ -506,6 +609,10 @@ class ShipStationService:
             return result
 
         cls._apply(shipped, cancelled, result, dry_run=dry_run)
+
+        # After statuses, so an order that just shipped is out of LIVE_STATUSES
+        # and is not pointlessly re-tagged.
+        cls.sync_tags(result, dry_run=dry_run)
 
         if dry_run:
             return result

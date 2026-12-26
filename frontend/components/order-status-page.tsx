@@ -15,6 +15,7 @@ import { orderStatusService, OrderStatus, OrderItemStatus } from "@/services/ord
 import { ordersService } from "@/services/orders.service"
 import { SplitOrderDialog } from "@/components/split-order-dialog"
 import { BinBadge } from "@/components/bin-badge"
+import { ExpressBadge } from "@/components/express-badge"
 import { toast } from "sonner"
 import { BookBindingBadge } from "@/components/book-binding-badge"
 
@@ -378,6 +379,7 @@ export function OrderStatusPage() {
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <CardTitle className="text-lg">Order #{order.number}</CardTitle>
+                      {order.is_express && <ExpressBadge />}
                       {/* Where the picked goods are sitting */}
                       <BinBadge label={order.bin_label} kind={order.bin_kind} />
                     </div>

@@ -62,7 +62,20 @@ class PickService:
                     'book_binding': item.product.book_binding if item.product else False,
                     'book_binding_qty': 0,
                     'book_binding_details': [],
+                    # Express works like book binding: the pick list is grouped
+                    # by SKU but urgency belongs to the order, so only some of
+                    # the units for a SKU may be urgent. Track how many and for
+                    # whom, so the picker knows what to grab first.
+                    'is_express': False,
+                    'express_qty': 0,
+                    'express_orders': [],
                 }
+
+            if item.order.is_express and item.qty_remaining > 0:
+                sku_dict[sku]['is_express'] = True
+                sku_dict[sku]['express_qty'] += item.qty_remaining
+                if item.order.number not in sku_dict[sku]['express_orders']:
+                    sku_dict[sku]['express_orders'].append(item.order.number)
 
             # Aggregate quantities
             sku_dict[sku]['needed'] += item.qty_ordered
@@ -83,7 +96,10 @@ class PickService:
         
         # Convert to list and sort by category and SKU
         pick_list = list(sku_dict.values())
-        pick_list.sort(key=lambda x: (x['category'], x['sku']))
+        # Express first, then the usual category/SKU walking order. The front
+        # end can switch this off, but the default is the urgent one: a picker
+        # who never touches the toggle should still see rush orders first.
+        pick_list.sort(key=lambda x: (not x['is_express'], x['category'], x['sku']))
         
         return pick_list
     

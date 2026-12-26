@@ -1,10 +1,13 @@
 "use client"
 
 import { useState, useMemo, useEffect } from "react"
-import { Search, RefreshCw, Plus, AlertCircle, Loader2, X, ChevronDown, ChevronUp, Flag } from "lucide-react"
+import { Search, RefreshCw, Plus, AlertCircle, Loader2, X, ChevronDown, ChevronUp, Flag, Zap } from "lucide-react"
 import { NotInStockDialog } from "@/components/not-in-stock-dialog"
 import { ReportItemIssueDialog } from "@/components/report-item-issue-dialog"
 import { BookBindingBadge, type BookBindingDetail } from "@/components/book-binding-badge"
+import { ExpressBadge } from "@/components/express-badge"
+import { Switch } from "@/components/ui/switch"
+import { Label } from "@/components/ui/label"
 import { StoreStockBadge } from "@/components/store-stock-badge"
 import { PickAllocationDialog, type PickAllocation } from "@/components/pick-allocation-dialog"
 import { Dialog, DialogContent } from "@/components/ui/dialog"
@@ -33,8 +36,15 @@ interface PickListItem {
   book_binding?: boolean
   book_binding_qty?: number
   book_binding_details?: BookBindingDetail[]
+  /** Set when an order needing this SKU is tagged EXPRESS in ShipStation */
+  is_express?: boolean
+  express_qty?: number
+  express_orders?: string[]
   store_quantity_available?: number
 }
+
+/** Pseudo-category used to pin rush orders to the top of the pick list */
+const EXPRESS_GROUP = '__express__'
 
 export function PickListPage() {
   const [items, setItems] = useState<PickListItem[]>([])
@@ -73,6 +83,20 @@ export function PickListPage() {
   const [categoryNavExpanded, setCategoryNavExpanded] = useState(false)
   const [showHeader, setShowHeader] = useState(true)
   const [lastScrollY, setLastScrollY] = useState(0)
+
+  // Whether rush orders are lifted into their own group at the top of the
+  // list. On by default - a picker who never finds the switch should still see
+  // express work first - and remembered per device like the category filters.
+  const [expressFirst, setExpressFirst] = useState(true)
+
+  useEffect(() => {
+    const saved = localStorage.getItem('picklist_express_first')
+    if (saved !== null) setExpressFirst(saved === 'true')
+  }, [])
+
+  useEffect(() => {
+    localStorage.setItem('picklist_express_first', String(expressFirst))
+  }, [expressFirst])
 
   // Save selected categories to localStorage whenever they change
   useEffect(() => {
@@ -367,17 +391,25 @@ export function PickListPage() {
     })
   }, [items, searchTerm, selectedCategories, selectedSubcategories])
 
-  // Group items by category
+  // Group items by category. With the switch on, express items are lifted out
+  // of their categories into one group that renders first, so a rush order is
+  // a single place to look rather than something to spot scrolling past.
   const groupedItems = useMemo(() => {
     const groups: Record<string, typeof filteredItems> = {}
+
+    if (expressFirst && filteredItems.some(i => i.is_express)) {
+      groups[EXPRESS_GROUP] = filteredItems.filter(i => i.is_express)
+    }
+
     filteredItems.forEach((item) => {
+      if (expressFirst && item.is_express) return
       if (!groups[item.category]) {
         groups[item.category] = []
       }
       groups[item.category].push(item)
     })
     return groups
-  }, [filteredItems])
+  }, [filteredItems, expressFirst])
 
   const formatTime = (date: Date | null) => {
     if (!date) return 'Never'
@@ -423,6 +455,19 @@ export function PickListPage() {
               <span>Last sync: {formatTime(lastSyncTime)}</span>
               <span>•</span>
               <span className="font-medium text-foreground">{filteredItems.length} items</span>
+
+            {items.some(i => i.is_express) && (
+              <div className="flex items-center gap-2 ml-2">
+                <Switch
+                  id="express-first"
+                  checked={expressFirst}
+                  onCheckedChange={setExpressFirst}
+                />
+                <Label htmlFor="express-first" className="text-sm cursor-pointer whitespace-nowrap">
+                  Express on top
+                </Label>
+              </div>
+            )}
             </div>
           </div>
           <Button onClick={handleSync} variant="outline" size="sm" disabled={syncing}>
@@ -624,9 +669,17 @@ export function PickListPage() {
       <div className="space-y-6">
         {Object.entries(groupedItems).map(([category, categoryItems]) => (
           <div key={category} id={`category-${category}`} className="space-y-3 scroll-mt-4">
-            <h2 className="text-lg font-semibold text-foreground border-b border-border pb-2">
-              {category} <span className="text-sm text-muted-foreground font-normal">({categoryItems.length} items)</span>
-            </h2>
+            {category === EXPRESS_GROUP ? (
+              <h2 className="flex items-center gap-2 text-lg font-bold border-b-2 border-orange-500 pb-2 text-orange-700 dark:text-orange-300">
+                <Zap className="h-5 w-5 fill-current" />
+                Express — pick these first
+                <span className="text-sm font-normal">({categoryItems.length} items)</span>
+              </h2>
+            ) : (
+              <h2 className="text-lg font-semibold text-foreground border-b border-border pb-2">
+                {category} <span className="text-sm text-muted-foreground font-normal">({categoryItems.length} items)</span>
+              </h2>
+            )}
             <div className="space-y-3">
               {categoryItems.map((item) => {
                 const pickQty = pickQuantities[item.sku] || 0
@@ -648,6 +701,14 @@ export function PickListPage() {
 
                         <div className="flex-1 min-w-0">
                           <h3 className="font-semibold text-foreground leading-tight">{item.title}</h3>
+                          {item.is_express && (
+                            <ExpressBadge
+                              className="mt-2"
+                              qty={item.express_qty}
+                              total={item.remaining}
+                              orders={item.express_orders}
+                            />
+                          )}
                           {item.book_binding && (
                             <BookBindingBadge
                               className="mt-2"
@@ -795,6 +856,14 @@ export function PickListPage() {
                         {/* Title & SKU */}
                         <div>
                           <h3 className="font-semibold text-foreground text-lg leading-tight">{item.title}</h3>
+                          {item.is_express && (
+                            <ExpressBadge
+                              className="mt-2"
+                              qty={item.express_qty}
+                              total={item.remaining}
+                              orders={item.express_orders}
+                            />
+                          )}
                           {item.book_binding && (
                             <BookBindingBadge
                               className="mt-2"

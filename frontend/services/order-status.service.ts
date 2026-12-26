@@ -28,7 +28,16 @@ export interface OrderProgress {
   completion_percent: number;
 }
 
+export interface ShipStationTag {
+  id: number;
+  name: string;
+  color: string;
+}
+
 export interface OrderStatus {
+  /** Tagged EXPRESS in ShipStation - the customer paid for speed */
+  is_express?: boolean;
+  shipstation_tags?: ShipStationTag[];
   id: number;
   number: string;
   customer_name: string;

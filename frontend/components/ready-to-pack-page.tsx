@@ -4,6 +4,7 @@ import { useState, useEffect } from "react"
 import { Package, User, Clock, ChevronDown, ChevronUp, CheckCircle, Loader2, RotateCcw } from "lucide-react"
 import { authService } from "@/services/auth.service"
 import { Button } from "@/components/ui/button"
+import { ExpressBadge } from "@/components/express-badge"
 import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -50,6 +51,8 @@ interface ReadyOrder {
   notes?: string
   bin_label?: string | null
   bin_kind?: 'shared' | 'carton' | null
+  /** Tagged EXPRESS in ShipStation - pack this one first */
+  is_express?: boolean
 }
 
 export function ReadyToPackPage() {
@@ -214,6 +217,7 @@ export function ReadyToPackPage() {
                   <div className="flex-1">
                     <div className="flex items-center gap-2 mb-2 flex-wrap">
                       <h3 className="text-lg font-bold text-foreground">#{order.number}</h3>
+                      {order.is_express && <ExpressBadge />}
                       {/* Which bin the packer should go to */}
                       <BinBadge label={order.bin_label} kind={order.bin_kind} />
                       {order.total_shipments > 1 && (

@@ -105,6 +105,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'id', 'external_order_id', 'number', 'customer_name', 
             'status', 'ready_to_pack', 'packed_at', 'packed_by',
             'shipped_at', 'tracking_number', 'carrier',
+            'is_express', 'shipstation_tags',
             'total_shipments', 'current_shipment', 'bin_label', 'bin_kind',
             'items', 'items_count', 'created_at', 'updated_at'
         ]
@@ -128,6 +129,7 @@ class OrderListSerializer(serializers.ModelSerializer):
             'status', 'ready_to_pack', 'total_shipments', 'current_shipment',
             'bin_label', 'bin_kind',
             'shipped_at', 'tracking_number', 'carrier',
+            'is_express', 'shipstation_tags',
             'items_count', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -365,6 +367,11 @@ class PickListItemSerializer(serializers.Serializer):
     # breaks that down per order.
     book_binding = serializers.BooleanField()
     book_binding_qty = serializers.IntegerField()
+    # Set when at least one order needing this SKU is tagged EXPRESS in
+    # ShipStation. express_qty is how many of the outstanding units are urgent.
+    is_express = serializers.BooleanField()
+    express_qty = serializers.IntegerField()
+    express_orders = serializers.ListField(child=serializers.CharField())
     book_binding_details = serializers.ListField(child=serializers.DictField(), allow_empty=True)
 
 
