@@ -1,4 +1,5 @@
 import logging
+from django.conf import settings
 from django.db import transaction
 from django.db.models import F, Q, Sum, Count
 from typing import Dict, List, Tuple, Any
@@ -38,6 +39,11 @@ class PickService:
             .annotate(count=Count('id'))
         )
 
+        picker_tags = {
+            t.strip().lower()
+            for t in getattr(settings, 'SHIPSTATION_PICKER_TAGS', [])
+        }
+
         # Group by SKU and aggregate
         sku_dict = {}
 
@@ -69,7 +75,29 @@ class PickService:
                     'is_express': False,
                     'express_qty': 0,
                     'express_orders': [],
+                    # ShipStation tags the warehouse asked to see, collected
+                    # across every order needing this SKU. Same reasoning as
+                    # express: the tag belongs to the order, the row does not.
+                    'order_tags': [],
                 }
+
+            if item.qty_remaining > 0:
+                for tag in (item.order.shipstation_tags or []):
+                    if (tag.get('name') or '').strip().lower() not in picker_tags:
+                        continue
+                    existing = next(
+                        (t for t in sku_dict[sku]['order_tags']
+                         if t['name'] == tag['name']),
+                        None,
+                    )
+                    if existing is None:
+                        sku_dict[sku]['order_tags'].append({
+                            'name': tag['name'],
+                            'color': tag.get('color') or '',
+                            'orders': [item.order.number],
+                        })
+                    elif item.order.number not in existing['orders']:
+                        existing['orders'].append(item.order.number)
 
             if item.order.is_express and item.qty_remaining > 0:
                 sku_dict[sku]['is_express'] = True

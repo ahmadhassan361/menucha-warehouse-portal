@@ -42,7 +42,9 @@ export function StoreStockBadge({ quantity, needed, className }: StoreStockBadge
     <div
       title={`POS on hand: ${quantity}`}
       className={cn(
-        "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-semibold",
+        // Sized up deliberately: pickers were walking past this and going to
+        // the shelf anyway, which is the whole thing it exists to prevent.
+        "inline-flex items-center gap-2 rounded-md border-2 px-3 py-1.5 text-sm font-bold",
         !inStore &&
           "border-slate-400 bg-slate-50 text-slate-600 dark:border-slate-500 dark:bg-slate-900/40 dark:text-slate-300",
         inStore && isPartial &&
@@ -52,10 +54,10 @@ export function StoreStockBadge({ quantity, needed, className }: StoreStockBadge
         className,
       )}
     >
-      <Icon className="h-3.5 w-3.5 flex-shrink-0" />
+      <Icon className="h-5 w-5 flex-shrink-0" />
       <span>{label}</span>
       {isPartial && (
-        <span className="rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white dark:bg-amber-500">
+        <span className="rounded bg-amber-600 px-2 py-0.5 text-xs font-bold text-white dark:bg-amber-500">
           need {needed}
         </span>
       )}

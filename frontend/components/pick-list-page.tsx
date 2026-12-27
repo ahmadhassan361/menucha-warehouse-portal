@@ -6,6 +6,7 @@ import { NotInStockDialog } from "@/components/not-in-stock-dialog"
 import { ReportItemIssueDialog } from "@/components/report-item-issue-dialog"
 import { BookBindingBadge, type BookBindingDetail } from "@/components/book-binding-badge"
 import { ExpressBadge } from "@/components/express-badge"
+import { OrderTagBadge, type OrderTag } from "@/components/order-tag-badge"
 import { Switch } from "@/components/ui/switch"
 import { Label } from "@/components/ui/label"
 import { StoreStockBadge } from "@/components/store-stock-badge"
@@ -40,6 +41,8 @@ interface PickListItem {
   is_express?: boolean
   express_qty?: number
   express_orders?: string[]
+  /** ShipStation tags the warehouse asked to see on the picking screen */
+  order_tags?: OrderTag[]
   store_quantity_available?: number
 }
 
@@ -709,6 +712,13 @@ export function PickListPage() {
                               orders={item.express_orders}
                             />
                           )}
+                          {(item.order_tags?.length ?? 0) > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {item.order_tags!.map(tag => (
+                                <OrderTagBadge key={tag.name} tag={tag} />
+                              ))}
+                            </div>
+                          )}
                           {item.book_binding && (
                             <BookBindingBadge
                               className="mt-2"
@@ -863,6 +873,13 @@ export function PickListPage() {
                               total={item.remaining}
                               orders={item.express_orders}
                             />
+                          )}
+                          {(item.order_tags?.length ?? 0) > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {item.order_tags!.map(tag => (
+                                <OrderTagBadge key={tag.name} tag={tag} />
+                              ))}
+                            </div>
                           )}
                           {item.book_binding && (
                             <BookBindingBadge

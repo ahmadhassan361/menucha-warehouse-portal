@@ -273,3 +273,17 @@ SHIPSTATION_EXPRESS_TAGS = [
     for t in config('SHIPSTATION_EXPRESS_TAGS', default='express,priority', cast=Csv())
     if t.strip()
 ]
+
+# ShipStation tags worth showing a picker on the pick list, chosen by the
+# warehouse. Matched case-insensitively and trimmed, like the express tags.
+# Anything not listed here is still stored on the order, just not displayed,
+# so adding one later is a config change rather than a code change.
+SHIPSTATION_PICKER_TAGS = [
+    t.strip().lower()
+    for t in config(
+        'SHIPSTATION_PICKER_TAGS',
+        default='local delivery,cancel item,gift note,look in note',
+        cast=Csv(),
+    )
+    if t.strip()
+]

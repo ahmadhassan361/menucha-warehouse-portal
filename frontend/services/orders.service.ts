@@ -6,7 +6,16 @@ export const ordersService = {
     return response.data;
   },
 
-  async getPackedOrders(params?: { from_date?: string; to_date?: string; search?: string }) {
+  /**
+   * One window of packed/shipped orders. There are over twelve thousand, so
+   * this is paged - pass offset to fetch the next window.
+   */
+  async getPackedOrders(params?: {
+    from_date?: string; to_date?: string; search?: string;
+    ship_state?: string; limit?: number; offset?: number;
+  }): Promise<{
+    results: any[]; total: number; offset: number; limit: number; has_more: boolean;
+  }> {
     const response = await api.get('/orders/packed', { params });
     return response.data;
   },

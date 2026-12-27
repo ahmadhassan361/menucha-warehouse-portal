@@ -44,17 +44,20 @@ interface PackedOrder {
   updated_at: string
 }
 
-export function PackedOrdersPage() {
-  // Get today's date in YYYY-MM-DD format
-  const getTodayDate = () => {
-    const today = new Date()
-    return today.toISOString().split('T')[0]
-  }
+/** How many orders to fetch at a time. There are over twelve thousand. */
+const PAGE_SIZE = 100
 
+export function PackedOrdersPage() {
   const [orders, setOrders] = useState<PackedOrder[]>([])
+  const [total, setTotal] = useState(0)
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [fromDate, setFromDate] = useState(getTodayDate())
-  const [toDate, setToDate] = useState(getTodayDate())
+  // No date filter on open. The tab used to default to today, which hid every
+  // order that needed closing out.
+  const [fromDate, setFromDate] = useState("")
+  const [toDate, setToDate] = useState("")
+  const [shipState, setShipState] = useState<'not_shipped' | 'shipped' | 'all'>('not_shipped')
   const [searchTerm, setSearchTerm] = useState("")
   const [userRole, setUserRole] = useState('')
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
@@ -62,29 +65,40 @@ export function PackedOrdersPage() {
   const [selectedAction, setSelectedAction] = useState<'ready_to_pack' | 'open' | null>(null)
   const [changingState, setChangingState] = useState(false)
   const [shippingId, setShippingId] = useState<number | null>(null)
+  // The Shipped confirmation. A native confirm() was used here before and
+  // would silently do nothing once a browser decided to suppress dialogs for
+  // the page, so the order stayed open with no sign anything had happened.
+  const [shipTarget, setShipTarget] = useState<PackedOrder | null>(null)
 
   useEffect(() => {
-    // Load with today's date filters
-    loadOrders({
-      from_date: getTodayDate(),
-      to_date: getTodayDate()
-    })
-    
+    loadOrders()
+
     const user = authService.getStoredUser()
     if (user && user.role) {
       setUserRole(user.role)
-      console.log('Packed Orders - User role:', user.role)
     }
   }, [])
 
   const isAdminOrSuperadmin = userRole === 'admin' || userRole === 'superadmin'
   console.log('Packed Orders - isAdminOrSuperadmin:', isAdminOrSuperadmin, 'userRole:', userRole)
 
-  const loadOrders = async (filters?: { from_date?: string; to_date?: string; search?: string }) => {
+  /** Current filter values as the API expects them. */
+  const currentFilters = (overrides: Record<string, any> = {}) => {
+    const f: Record<string, any> = { limit: PAGE_SIZE, offset: 0 }
+    if (fromDate) f.from_date = fromDate
+    if (toDate) f.to_date = toDate
+    if (searchTerm) f.search = searchTerm
+    if (shipState !== 'all') f.ship_state = shipState
+    return { ...f, ...overrides }
+  }
+
+  const loadOrders = async (overrides: Record<string, any> = {}) => {
     try {
       setLoading(true)
-      const data = await ordersService.getPackedOrders(filters)
-      setOrders(data)
+      const data = await ordersService.getPackedOrders(currentFilters(overrides))
+      setOrders(data.results)
+      setTotal(data.total)
+      setHasMore(data.has_more)
     } catch (error: any) {
       console.error('Failed to load packed orders:', error)
       toast.error('Failed to load orders: ' + (error.response?.data?.message || error.message))
@@ -93,35 +107,52 @@ export function PackedOrdersPage() {
     }
   }
 
-  const handleFilter = () => {
-    const filters: any = {}
-    if (fromDate) filters.from_date = fromDate
-    if (toDate) filters.to_date = toDate
-    if (searchTerm) filters.search = searchTerm
-    
-    loadOrders(filters)
+  /** Append the next window instead of replacing, so the page does not jump. */
+  const handleLoadMore = async () => {
+    try {
+      setLoadingMore(true)
+      const data = await ordersService.getPackedOrders(
+        currentFilters({ offset: orders.length }),
+      )
+      setOrders(prev => [...prev, ...data.results])
+      setTotal(data.total)
+      setHasMore(data.has_more)
+    } catch (error: any) {
+      toast.error('Failed to load more: ' + (error.response?.data?.message || error.message))
+    } finally {
+      setLoadingMore(false)
+    }
   }
+
+  const handleFilter = () => loadOrders()
 
   const handleClearFilters = () => {
     setFromDate("")
     setToDate("")
     setSearchTerm("")
-    loadOrders()
+    setShipState('all')
+    loadOrders({ from_date: undefined, to_date: undefined, search: undefined, ship_state: undefined })
   }
 
   // Closes an order that physically went out already. Deliberately silent:
   // no "your order is on its way" email for something shipped days ago.
-  const handleMarkShipped = async (orderId: number, orderNumber: string) => {
-    if (!confirm(
-      `Close order ${orderNumber} as shipped?\n\n` +
-      `No email will be sent to the customer.`
-    )) return
+  const handleConfirmShipped = async () => {
+    const order = shipTarget
+    if (!order) return
 
     try {
-      setShippingId(orderId)
-      const res = await ordersService.markShipped(orderId)
+      setShippingId(order.id)
+      const res = await ordersService.markShipped(order.id)
       toast.success(res.message)
-      await loadOrders({ from_date: fromDate, to_date: toDate, search: searchTerm })
+      setShipTarget(null)
+      // Drop it from the list in place rather than refetching, so the page
+      // does not scroll back to the top mid-way through closing a batch.
+      setOrders(prev =>
+        shipState === 'not_shipped'
+          ? prev.filter(o => o.id !== order.id)
+          : prev.map(o => (o.id === order.id ? { ...o, status: 'shipped' } : o)),
+      )
+      setTotal(prev => (shipState === 'not_shipped' ? Math.max(prev - 1, 0) : prev))
     } catch (error: any) {
       console.error('Failed to mark shipped:', error)
       toast.error('Failed to close order: ' + (error.response?.data?.error || error.message))
@@ -147,7 +178,7 @@ export function PackedOrdersPage() {
       setConfirmDialogOpen(false)
       setSelectedOrderId(null)
       setSelectedAction(null)
-      await loadOrders({ from_date: fromDate, to_date: toDate, search: searchTerm })
+      await loadOrders()
     } catch (error: any) {
       console.error('Failed to change order state:', error)
       toast.error('Failed to change state: ' + (error.response?.data?.message || error.message))
@@ -206,6 +237,28 @@ export function PackedOrdersPage() {
       <Card>
         <CardContent className="p-4">
           <div className="space-y-4">
+            {/* Which orders still need closing out. Defaults to the ones that
+                do, so the tab opens on work rather than on history. */}
+            <div className="flex flex-wrap gap-2 mb-4">
+              {([
+                { key: 'not_shipped', label: 'Needs closing' },
+                { key: 'shipped', label: 'Shipped' },
+                { key: 'all', label: 'All' },
+              ] as const).map(opt => (
+                <Button
+                  key={opt.key}
+                  size="sm"
+                  variant={shipState === opt.key ? 'default' : 'outline'}
+                  onClick={() => {
+                    setShipState(opt.key)
+                    loadOrders({ ship_state: opt.key === 'all' ? undefined : opt.key })
+                  }}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+            </div>
+
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {/* From Date */}
               <div className="space-y-2">
@@ -337,7 +390,7 @@ export function PackedOrdersPage() {
                       </Button>
                       {order.status !== 'shipped' && (
                         <Button
-                          onClick={() => handleMarkShipped(order.id, order.number)}
+                          onClick={() => setShipTarget(order)}
                           disabled={shippingId === order.id}
                           variant="outline"
                           size="sm"
@@ -413,7 +466,7 @@ export function PackedOrdersPage() {
                     </Button>
                     {order.status !== 'shipped' && (
                       <Button
-                        onClick={() => handleMarkShipped(order.id, order.number)}
+                        onClick={() => setShipTarget(order)}
                         disabled={shippingId === order.id}
                         variant="outline"
                         className="flex-1 flex items-center justify-center gap-2 text-emerald-700 border-emerald-300"
@@ -441,6 +494,26 @@ export function PackedOrdersPage() {
                 : 'No orders have been packed yet'}
             </p>
           </div>
+        )}
+
+        {/* Only a window of orders is fetched at a time - there are over
+            twelve thousand, and sending them all locked up the browser. */}
+        {hasMore && (
+          <div className="flex flex-col items-center gap-2 py-6">
+            <p className="text-sm text-muted-foreground">
+              Showing {orders.length} of {total.toLocaleString()} orders
+            </p>
+            <Button onClick={handleLoadMore} disabled={loadingMore} variant="outline">
+              {loadingMore
+                ? <><Loader2 className="h-4 w-4 mr-2 animate-spin" />Loading...</>
+                : `Load ${Math.min(PAGE_SIZE, total - orders.length)} more`}
+            </Button>
+          </div>
+        )}
+        {!hasMore && orders.length > 0 && (
+          <p className="py-6 text-center text-sm text-muted-foreground">
+            All {total.toLocaleString()} order{total === 1 ? '' : 's'} shown
+          </p>
         )}
       </div>
 
@@ -471,6 +544,47 @@ export function PackedOrdersPage() {
             <AlertDialogCancel disabled={changingState}>Cancel</AlertDialogCancel>
             <AlertDialogAction onClick={handleConfirmStateChange} disabled={changingState}>
               {changingState ? 'Processing...' : 'Yes, Change State'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Closing an order as shipped. A real dialog, not a native confirm():
+          browsers suppress those after a few in a row, which made the OK
+          button do nothing and left the order open. */}
+      <AlertDialog
+        open={shipTarget !== null}
+        onOpenChange={(open) => { if (!open) setShipTarget(null) }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Close order as shipped?</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2">
+                <p>
+                  Order <strong>#{shipTarget?.number}</strong>
+                  {shipTarget?.customer_name ? ` for ${shipTarget.customer_name}` : ''} will
+                  be marked as shipped and will leave this list.
+                </p>
+                <p className="rounded-md bg-muted px-3 py-2 text-sm">
+                  No email will be sent to the customer.
+                </p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={shippingId !== null}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(e) => {
+                // Keep the dialog up while the request is in flight, so a slow
+                // network cannot look like a click that did nothing.
+                e.preventDefault()
+                handleConfirmShipped()
+              }}
+              disabled={shippingId !== null}
+              className="bg-emerald-600 hover:bg-emerald-700"
+            >
+              {shippingId !== null ? 'Closing...' : 'Yes, mark shipped'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

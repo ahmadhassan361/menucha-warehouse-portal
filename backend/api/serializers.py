@@ -372,6 +372,9 @@ class PickListItemSerializer(serializers.Serializer):
     is_express = serializers.BooleanField()
     express_qty = serializers.IntegerField()
     express_orders = serializers.ListField(child=serializers.CharField())
+    # Tags the warehouse chose to surface (LOCAL DELIVERY, CANCEL ITEM, ...),
+    # each with the orders it came from.
+    order_tags = serializers.ListField(child=serializers.DictField())
     book_binding_details = serializers.ListField(child=serializers.DictField(), allow_empty=True)
 
 

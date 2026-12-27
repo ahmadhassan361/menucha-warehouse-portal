@@ -432,7 +432,16 @@ def packed_orders_list_view(request):
     # An order confirmed shipped by ShipStation never passes through a packer
     # pressing the button, so filtering on 'packed' alone would hide it.
     orders = Order.objects.filter(status__in=['packed', 'shipped']).order_by('-packed_at')
-    
+
+    # 'open' here means still needing attention on this tab: packed but not yet
+    # closed out as shipped. Without it the only way to find those is to scroll
+    # past every order ever packed.
+    ship_state = request.query_params.get('ship_state', '')
+    if ship_state == 'not_shipped':
+        orders = orders.filter(status='packed')
+    elif ship_state == 'shipped':
+        orders = orders.filter(status='shipped')
+
     # Apply date filters
     if from_date:
         try:
@@ -456,8 +465,28 @@ def packed_orders_list_view(request):
             Q(customer_name__icontains=search)
         )
     
-    serializer = OrderListSerializer(orders, many=True)
-    return Response(serializer.data)
+    # There are over twelve thousand packed orders. Serialising and sending all
+    # of them locks up the browser for minutes, so the page asks for a window at
+    # a time and loads more on demand.
+    try:
+        limit = min(max(int(request.query_params.get('limit', 100)), 1), 500)
+    except (TypeError, ValueError):
+        limit = 100
+    try:
+        offset = max(int(request.query_params.get('offset', 0)), 0)
+    except (TypeError, ValueError):
+        offset = 0
+
+    total = orders.count()
+    page = orders.select_related('current_bin')[offset:offset + limit]
+    serializer = OrderListSerializer(page, many=True)
+    return Response({
+        'results': serializer.data,
+        'total': total,
+        'offset': offset,
+        'limit': limit,
+        'has_more': offset + limit < total,
+    })
 
 
 # ============================================================================
