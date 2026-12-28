@@ -431,16 +431,27 @@ def packed_orders_list_view(request):
     # Packed and shipped are both "finished" from the floor's point of view.
     # An order confirmed shipped by ShipStation never passes through a packer
     # pressing the button, so filtering on 'packed' alone would hide it.
-    orders = Order.objects.filter(status__in=['packed', 'shipped']).order_by('-packed_at')
+    # An order where nothing was ever picked has no parcel behind it, so it has
+    # no business on a tab about packed parcels. Those are surfaced for review
+    # on the Cancelled tab instead.
+    orders = Order.objects.filter(
+        status__in=['packed', 'shipped'],
+    ).exclude(nothing_to_ship=True).order_by('-packed_at')
 
-    # 'open' here means still needing attention on this tab: packed but not yet
-    # closed out as shipped. Without it the only way to find those is to scroll
-    # past every order ever packed.
+    # What still needs a human to close it out.
+    #
+    # 'packed' alone is not that: the import sweep stamps 'packed' on every
+    # order that disappears from the website feed, whether it shipped, was
+    # delivered, picked up, cancelled or refunded. Around 9,700 of the 12,100
+    # are that, and none of them need closing - they are already finished.
+    # auto_closed separates the two.
     ship_state = request.query_params.get('ship_state', '')
     if ship_state == 'not_shipped':
-        orders = orders.filter(status='packed')
+        orders = orders.filter(status='packed', auto_closed=False)
     elif ship_state == 'shipped':
         orders = orders.filter(status='shipped')
+    elif ship_state == 'website_closed':
+        orders = orders.filter(auto_closed=True)
 
     # Apply date filters
     if from_date:
@@ -1867,6 +1878,8 @@ def order_status_list_view(request):
             'carrier': order.carrier,
             'is_express': order.is_express,
             'shipstation_tags': order.shipstation_tags,
+            'auto_closed': order.auto_closed,
+            'nothing_to_ship': order.nothing_to_ship,
             'items': items_data,
             'progress': {
                 'total_items': total_items,
@@ -2483,7 +2496,13 @@ def cancelled_orders_list_view(request):
     restock = request.query_params.get('restock', '').strip()
     search = request.query_params.get('search', '').strip()
 
-    orders = Order.objects.filter(status='cancelled').select_related(
+    # Orders where every line was written off with "Ship without" belong here
+    # too. Nothing will ever ship for them, so they are a cancellation in all
+    # but name - and leaving them on the Packed tab invites somebody to ship
+    # an empty parcel.
+    orders = Order.objects.filter(
+        Q(status='cancelled') | Q(nothing_to_ship=True),
+    ).select_related(
         'current_bin', 'restock_done_by'
     ).prefetch_related('items__product').order_by('-cancelled_at', '-updated_at')
 
@@ -2515,7 +2534,12 @@ def cancelled_orders_list_view(request):
             'customer_name': order.customer_name,
             'cancelled_at': order.cancelled_at,
             'cancellation_source': order.cancellation_source,
-            'cancellation_source_label': order.get_cancellation_source_display() or 'Cancelled',
+            'cancellation_source_label': (
+                'Nothing left to ship' if order.nothing_to_ship and order.status != 'cancelled'
+                else order.get_cancellation_source_display() or 'Cancelled'
+            ),
+            'nothing_to_ship': order.nothing_to_ship,
+            'status': order.status,
             'bin_label': order.current_bin.label if order.current_bin else None,
             'bin_kind': order.current_bin.kind if order.current_bin else None,
             'restock_required': order.restock_required,

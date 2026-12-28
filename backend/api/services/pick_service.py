@@ -81,23 +81,26 @@ class PickService:
                     'order_tags': [],
                 }
 
-            if item.qty_remaining > 0:
-                for tag in (item.order.shipstation_tags or []):
-                    if (tag.get('name') or '').strip().lower() not in picker_tags:
-                        continue
-                    existing = next(
-                        (t for t in sku_dict[sku]['order_tags']
-                         if t['name'] == tag['name']),
-                        None,
-                    )
-                    if existing is None:
-                        sku_dict[sku]['order_tags'].append({
-                            'name': tag['name'],
-                            'color': tag.get('color') or '',
-                            'orders': [item.order.number],
-                        })
-                    elif item.order.number not in existing['orders']:
-                        existing['orders'].append(item.order.number)
+            # Not gated on remaining units. CANCEL ITEM and LOOK IN NOTE are
+            # instructions about the order, not about the picking, and every
+            # tagged order on the floor turned out to be already picked - so
+            # gating on remaining units hid all of them.
+            for tag in (item.order.shipstation_tags or []):
+                if (tag.get('name') or '').strip().lower() not in picker_tags:
+                    continue
+                existing = next(
+                    (t for t in sku_dict[sku]['order_tags']
+                     if t['name'] == tag['name']),
+                    None,
+                )
+                if existing is None:
+                    sku_dict[sku]['order_tags'].append({
+                        'name': tag['name'],
+                        'color': tag.get('color') or '',
+                        'orders': [item.order.number],
+                    })
+                elif item.order.number not in existing['orders']:
+                    existing['orders'].append(item.order.number)
 
             if item.order.is_express and item.qty_remaining > 0:
                 sku_dict[sku]['is_express'] = True

@@ -105,7 +105,7 @@ class OrderSerializer(serializers.ModelSerializer):
             'id', 'external_order_id', 'number', 'customer_name', 
             'status', 'ready_to_pack', 'packed_at', 'packed_by',
             'shipped_at', 'tracking_number', 'carrier',
-            'is_express', 'shipstation_tags',
+            'is_express', 'shipstation_tags', 'auto_closed', 'nothing_to_ship',
             'total_shipments', 'current_shipment', 'bin_label', 'bin_kind',
             'items', 'items_count', 'created_at', 'updated_at'
         ]
@@ -129,7 +129,7 @@ class OrderListSerializer(serializers.ModelSerializer):
             'status', 'ready_to_pack', 'total_shipments', 'current_shipment',
             'bin_label', 'bin_kind',
             'shipped_at', 'tracking_number', 'carrier',
-            'is_express', 'shipstation_tags',
+            'is_express', 'shipstation_tags', 'auto_closed', 'nothing_to_ship',
             'items_count', 'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -166,6 +166,10 @@ class StockExceptionSerializer(serializers.ModelSerializer):
         source='dismissed_by.username', read_only=True, default=None,
     )
     last_action = serializers.SerializerMethodField()
+    # What the shop has on hand. The whole point of the Out of Stock list is
+    # deciding what to chase, and an item the shop already holds does not need
+    # chasing - it needs fetching.
+    store_quantity_available = serializers.SerializerMethodField()
 
     class Meta:
         model = StockException
@@ -176,7 +180,7 @@ class StockExceptionSerializer(serializers.ModelSerializer):
             'qty_received', 'qty_outstanding', 'dismissed', 'dismissed_at',
             'dismissed_by_name', 'last_action',
             'vendor_name', 'variation_details', 'image_url',
-            'book_binding', 'book_binding_details'
+            'book_binding', 'book_binding_details', 'store_quantity_available'
         ]
         read_only_fields = ['id', 'timestamp', 'qty_outstanding', 'last_action']
 
@@ -215,6 +219,12 @@ class StockExceptionSerializer(serializers.ModelSerializer):
             }
             for i in items
         ]
+
+    def get_store_quantity_available(self, obj):
+        """POS stock for this SKU, or None when the SKU is unknown to us."""
+        from .models import Product
+        product = Product.objects.filter(sku=obj.sku).first()
+        return product.store_quantity_available if product else None
 
     def get_vendor_name(self, obj):
         """Get vendor_name from related product"""

@@ -34,6 +34,8 @@ interface PackedOrder {
   /** 'packed' or 'shipped' — both live on this tab */
   status?: string
   shipped_at?: string | null
+  /** Closed by the import sweep because it left the website feed, not packed by staff */
+  auto_closed?: boolean
   tracking_number?: string
   carrier?: string
   items_count?: number
@@ -57,7 +59,7 @@ export function PackedOrdersPage() {
   // order that needed closing out.
   const [fromDate, setFromDate] = useState("")
   const [toDate, setToDate] = useState("")
-  const [shipState, setShipState] = useState<'not_shipped' | 'shipped' | 'all'>('not_shipped')
+  const [shipState, setShipState] = useState<'not_shipped' | 'shipped' | 'website_closed' | 'all'>('not_shipped')
   const [searchTerm, setSearchTerm] = useState("")
   const [userRole, setUserRole] = useState('')
   const [confirmDialogOpen, setConfirmDialogOpen] = useState(false)
@@ -243,6 +245,7 @@ export function PackedOrdersPage() {
               {([
                 { key: 'not_shipped', label: 'Needs closing' },
                 { key: 'shipped', label: 'Shipped' },
+                { key: 'website_closed', label: 'Closed by website' },
                 { key: 'all', label: 'All' },
               ] as const).map(opt => (
                 <Button
@@ -328,6 +331,11 @@ export function PackedOrdersPage() {
                 <div className="flex-1">
                   <div className="flex items-center gap-3 mb-2 flex-wrap">
                     <h3 className="text-lg font-bold text-foreground">#{order.number}</h3>
+                    {order.auto_closed && order.status !== 'shipped' && (
+                      <Badge variant="outline" className="border-slate-400 text-slate-600">
+                        Closed by website
+                      </Badge>
+                    )}
                     {order.status === 'shipped' && (
                       <Badge className="bg-emerald-600 hover:bg-emerald-600 text-white gap-1">
                         <Truck className="h-3 w-3" />
@@ -412,6 +420,11 @@ export function PackedOrdersPage() {
               <div className="sm:hidden space-y-3">
                 <div className="flex items-center gap-2 mb-2 flex-wrap">
                   <h3 className="text-lg font-bold text-foreground">#{order.number}</h3>
+                    {order.auto_closed && order.status !== 'shipped' && (
+                      <Badge variant="outline" className="border-slate-400 text-slate-600">
+                        Closed by website
+                      </Badge>
+                    )}
                     {order.status === 'shipped' && (
                       <Badge className="bg-emerald-600 hover:bg-emerald-600 text-white gap-1">
                         <Truck className="h-3 w-3" />

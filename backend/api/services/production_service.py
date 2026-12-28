@@ -156,7 +156,19 @@ class ProductionService:
         ).filter(
             Q(product__is_production_item=True) | Q(book_binding=True)
         ).select_related('product', 'order').exclude(
-            production_jobs__stage__in=[ProductionJob.WAITING, ProductionJob.IN_PROGRESS]
+            # READY has to be here too. Without it, finishing a job made the
+            # item a candidate again on the very next sync, which opened a
+            # fresh job minutes later and left the order stuck on the Special
+            # tab for ever - order 555254 had three jobs for one stamp.
+            #
+            # A cancelled job is deliberately not excluded: cancelling records
+            # the units as short, and the qty_short=0 filter above already
+            # keeps those out.
+            production_jobs__stage__in=[
+                ProductionJob.WAITING,
+                ProductionJob.IN_PROGRESS,
+                ProductionJob.READY,
+            ]
         )
 
         opened = 0

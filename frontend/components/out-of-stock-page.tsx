@@ -12,6 +12,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { stockService, type StockExceptionHistory } from "@/services/stock.service"
 import { toast } from "sonner"
 import { BookBindingBadge, type BookBindingDetail } from "@/components/book-binding-badge"
+import { StoreStockBadge } from "@/components/store-stock-badge"
 
 interface StockException {
   id: number
@@ -35,6 +36,8 @@ interface StockException {
     qty: number | null
   } | null
   vendor_name?: string
+  /** POS stock for this SKU - shows when something is back on the shelf */
+  store_quantity_available?: number | null
   variation_details?: string
   image_url?: string
   book_binding?: boolean
@@ -558,6 +561,14 @@ export function OutOfStockPage() {
                   {shortage.book_binding && (
                     <BookBindingBadge className="mb-2" details={shortage.book_binding_details} />
                   )}
+                  {/* Stock showing up in the shop is the signal that a
+                      shortage can be closed, so it belongs on this list as
+                      prominently as it does on the pick list. */}
+                  <StoreStockBadge
+                    className="mb-3"
+                    quantity={shortage.store_quantity_available}
+                    needed={shortage.qty_outstanding ?? shortage.qty_short}
+                  />
                   <div className="text-sm text-muted-foreground space-y-0.5 mb-3">
                     <div>Category: {shortage.category}</div>
                     {shortage.vendor_name && (
@@ -687,6 +698,14 @@ export function OutOfStockPage() {
                   {shortage.book_binding && (
                     <BookBindingBadge className="mb-2" details={shortage.book_binding_details} />
                   )}
+                  {/* Stock showing up in the shop is the signal that a
+                      shortage can be closed, so it belongs on this list as
+                      prominently as it does on the pick list. */}
+                  <StoreStockBadge
+                    className="mb-3"
+                    quantity={shortage.store_quantity_available}
+                    needed={shortage.qty_outstanding ?? shortage.qty_short}
+                  />
                   <div className="text-sm text-muted-foreground space-y-0.5 mb-3">
                     <div>Category: {shortage.category}</div>
                     {shortage.vendor_name && (

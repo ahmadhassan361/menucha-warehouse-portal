@@ -50,6 +50,15 @@ class ShipStationService:
     # cancelled is finished with, and history is not rewritten.
     LIVE_STATUSES = ('open', 'picking', 'ready_to_pack')
 
+    # Statuses ShipStation is allowed to close out. 'packed' is included
+    # deliberately: the website feed drops an order the moment it is shipped,
+    # delivered, picked up, cancelled or refunded, and the import sweep then
+    # marks every one of those 'packed'. Without 'packed' here, an order that
+    # left the feed could never be corrected to shipped or cancelled, and sat
+    # on the Packed tab for ever - which is how twelve thousand of them piled
+    # up, cancelled orders among them.
+    CLOSEABLE_STATUSES = LIVE_STATUSES + ('packed',)
+
     # ── Configuration ────────────────────────────────────────────────────────
 
     @classmethod
@@ -302,7 +311,7 @@ class ShipStationService:
         preview = result.setdefault('preview', [])
         numbers = list(shipped.keys()) + list(cancelled.keys())
         candidates = Order.objects.filter(
-            external_order_id__in=numbers, status__in=cls.LIVE_STATUSES,
+            external_order_id__in=numbers, status__in=cls.CLOSEABLE_STATUSES,
         ).select_related('current_bin')
 
         for order in candidates:
@@ -346,7 +355,7 @@ class ShipStationService:
                     locked = Order.objects.select_for_update().get(pk=order.pk)
                     # Re-check under the lock: a packer may have acted in the
                     # seconds since the queryset was built.
-                    if locked.status not in cls.LIVE_STATUSES:
+                    if locked.status not in cls.CLOSEABLE_STATUSES:
                         result['skipped_not_live'] += 1
                         continue
 

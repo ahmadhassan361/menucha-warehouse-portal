@@ -135,6 +135,18 @@ class Order(models.Model):
         related_name='restocked_orders',
     )
     
+    # True when the order was closed by the import sweep because it vanished
+    # from the website feed, rather than by a packer pressing Packed. The feed
+    # drops an order whether it shipped, was delivered, picked up, cancelled or
+    # refunded, so 'packed' on one of these means only "the website is done
+    # with it" - it is not a claim that anybody packed anything.
+    auto_closed = models.BooleanField(default=False, db_index=True)
+
+    # Every line on the order was written off with "Ship without", so there is
+    # nothing left to send. Such an order must never reach Packed: a packer
+    # would be handed an empty box to ship.
+    nothing_to_ship = models.BooleanField(default=False, db_index=True)
+
     # Tags as they are set in ShipStation, e.g. EXPRESS, GIFT NOTE, LOCAL
     # DELIVERY. Stored as [{"id": int, "name": str, "color": "#RRGGBB"}] so the
     # warehouse screens can show any of them without another API round trip,
@@ -173,6 +185,14 @@ class Order(models.Model):
     def __str__(self):
         return f"Order #{self.number} - {self.customer_name}"
     
+    @property
+    def units_to_ship(self) -> int:
+        """Units actually going in the box for the current shipment batch."""
+        return sum(
+            item.qty_picked
+            for item in self.items.filter(shipment_batch=self.current_shipment)
+        )
+
     def check_ready_to_pack(self):
         """
         Check if all items in CURRENT SHIPMENT BATCH are fully picked or have cancelled out-of-stock
@@ -224,7 +244,13 @@ class Order(models.Model):
                 if not has_cancelled_exception:
                     # Shortage exists but not cancelled, order is NOT ready
                     return False
-        
+
+        # Every line is "settled", but settled by a write-off ships nothing.
+        # An order where nothing at all will go in the box must not be handed
+        # to a packer - there is no parcel to make.
+        if not any(item.qty_picked > 0 for item in items):
+            return False
+
         return True
     
     def mark_as_ready(self):

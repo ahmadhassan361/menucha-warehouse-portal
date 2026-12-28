@@ -198,11 +198,25 @@ class OrderImportService:
 
         packed_count = 0
         bins_freed = 0
+        nothing_to_ship = 0
         for order in orders_to_pack:
             order.status = 'packed'
             order.packed_at = timezone.now()
             order.ready_to_pack = False
-            order.save(update_fields=['status', 'packed_at', 'ready_to_pack', 'updated_at'])
+            # The feed drops an order whether it shipped, was delivered, picked
+            # up, cancelled or refunded. We cannot tell which from the feed, so
+            # record that this was the website's doing and not a packer's -
+            # ShipStation resolves the real outcome on its next pass.
+            order.auto_closed = True
+            # Nothing was ever picked for it, so nothing shipped from here.
+            # Flagged rather than presented as a packed parcel.
+            order.nothing_to_ship = order.units_to_ship == 0
+            if order.nothing_to_ship:
+                nothing_to_ship += 1
+            order.save(update_fields=[
+                'status', 'packed_at', 'ready_to_pack',
+                'auto_closed', 'nothing_to_ship', 'updated_at',
+            ])
 
             # An order fulfilled on the website leaves the floor exactly as one
             # packed by hand does. Without this its bin stays reserved for ever
@@ -211,7 +225,7 @@ class OrderImportService:
                 bins_freed += 1
 
             packed_count += 1
-            logger.info(f"Auto-packed order {order.number} (not in latest API response)")
+            logger.info(f"Auto-closed order {order.number} (not in latest API response)")
 
         if packed_count > 0:
             logger.info(
