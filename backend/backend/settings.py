@@ -287,3 +287,26 @@ SHIPSTATION_PICKER_TAGS = [
     )
     if t.strip()
 ]
+
+# Telling the website about an order cancelled in ShipStation.
+#
+# Off by default and it must stay off until the client has approved a single
+# test order: switching it on sends real cancellations, which release or refund
+# real card payments.
+WEBSITE_CANCEL_ENABLED = config('WEBSITE_CANCEL_ENABLED', default=False, cast=bool)
+WEBSITE_CANCEL_URL = config(
+    'WEBSITE_CANCEL_URL',
+    default='https://www.1800eichlers.com/api/picking/orders/{order_number}/cancel',
+)
+WEBSITE_CANCEL_API_KEY = config('WEBSITE_CANCEL_API_KEY', default='')
+WEBSITE_CANCEL_TIMEOUT = config('WEBSITE_CANCEL_TIMEOUT', default=30, cast=int)
+# How many orders one sync may send. Keeps the first live run from firing
+# hundreds of refunds in one burst if something is wrong.
+WEBSITE_CANCEL_BATCH_LIMIT = config('WEBSITE_CANCEL_BATCH_LIMIT', default=25, cast=int)
+# Orders cancelled BEFORE this moment are the historic backlog and go with
+# "notify": false, so customers are not emailed about an order cancelled weeks
+# ago. Anything cancelled after it is new and gets the normal email.
+#
+# Unset means "treat everything as backlog", which is the safe way round: the
+# harm the client called out is emailing people about old orders.
+WEBSITE_CANCEL_BACKLOG_BEFORE = config('WEBSITE_CANCEL_BACKLOG_BEFORE', default='')

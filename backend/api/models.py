@@ -135,6 +135,34 @@ class Order(models.Model):
         related_name='restocked_orders',
     )
     
+    # Telling the website an order was cancelled. ShipStation is where the
+    # cancelling happens, but until the website is told, the customer's order
+    # stays open there and they can still be charged for it.
+    WEBSITE_CANCEL_NOT_NEEDED = ''
+    WEBSITE_CANCEL_PENDING = 'pending'
+    WEBSITE_CANCEL_SENT = 'sent'
+    WEBSITE_CANCEL_REFUSED = 'refused'
+    WEBSITE_CANCEL_FAILED = 'failed'
+    WEBSITE_CANCEL_STATES = [
+        (WEBSITE_CANCEL_NOT_NEEDED, 'Not needed'),
+        (WEBSITE_CANCEL_PENDING, 'Waiting to tell the website'),
+        (WEBSITE_CANCEL_SENT, 'Cancelled on the website'),
+        # 404 and 409: the website will never accept this one, so we stop
+        # trying and put it in front of a person instead.
+        (WEBSITE_CANCEL_REFUSED, 'Website refused - needs a person'),
+        # 429/5xx/timeout: worth another go on the next sync.
+        (WEBSITE_CANCEL_FAILED, 'Could not reach the website - will retry'),
+    ]
+    website_cancel_state = models.CharField(
+        max_length=10, choices=WEBSITE_CANCEL_STATES,
+        default=WEBSITE_CANCEL_NOT_NEEDED, blank=True, db_index=True,
+    )
+    website_cancel_at = models.DateTimeField(null=True, blank=True)
+    website_cancel_attempts = models.IntegerField(default=0)
+    # The reason text from a 409, shown to staff verbatim - it says things
+    # like "order has a personalized item; cancel it in admin".
+    website_cancel_detail = models.CharField(max_length=500, blank=True, default='')
+
     # True when the order was closed by the import sweep because it vanished
     # from the website feed, rather than by a packer pressing Packed. The feed
     # drops an order whether it shipped, was delivered, picked up, cancelled or

@@ -5,6 +5,7 @@ from .notification_service import NotificationService
 from .bin_service import BinService
 from .production_service import ProductionService
 from .shipstation_service import ShipStationService, ShipStationError
+from .website_cancel_service import WebsiteCancelService
 
 __all__ = [
     'OrderImportService',
@@ -14,5 +15,6 @@ __all__ = [
     'BinService',
     'ProductionService',
     'ShipStationService',
+    'WebsiteCancelService',
     'ShipStationError',
 ]

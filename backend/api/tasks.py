@@ -37,6 +37,7 @@ def sync_orders_task():
             # lines never reach the pick list, then fill any bin space.
             from .services import (
                 BinService, ProductionService, ShipStationService, StockExceptionService,
+                WebsiteCancelService,
             )
             production = ProductionService.auto_open_jobs()
 
@@ -58,6 +59,28 @@ def sync_orders_task():
             except Exception as e:
                 logger.error(f"ShipStation step failed, order sync continuing: {e}", exc_info=True)
                 shipstation = {'error': str(e)}
+
+            # Pass the cancellations on to the website, so a customer is not
+            # left with an open order - and a live charge - for goods that
+            # will never be sent. Does nothing until WEBSITE_CANCEL_ENABLED is
+            # set, which waits on the client approving a test order.
+            try:
+                website_cancels = WebsiteCancelService.sync_pending()
+                if website_cancels['sent'] or website_cancels['refused']:
+                    logger.info(
+                        f"Website cancels: {website_cancels['sent']} sent, "
+                        f"{website_cancels['already']} already done, "
+                        f"{website_cancels['refused']} refused, "
+                        f"{website_cancels['failed']} to retry"
+                    )
+                for row in website_cancels['needs_attention']:
+                    logger.warning(
+                        f"Website refused to cancel {row['number']}: {row['reason']}"
+                    )
+            except Exception as e:
+                # Same rule as ShipStation above: this must never cost us the
+                # order sync.
+                logger.error(f"Website cancel step failed, continuing: {e}", exc_info=True)
 
             # The sync rewrites quantities on existing orders, so reservations
             # have to be corrected before any new order is placed against them

@@ -16,6 +16,13 @@ export interface CancelledOrder {
   /** 'shipstation' when the cancellation came from ShipStation, 'manual' otherwise */
   cancellation_source: string;
   cancellation_source_label: string;
+  /** Whether the website has been told this order was cancelled */
+  website_cancel_state?: '' | 'pending' | 'sent' | 'refused' | 'failed';
+  website_cancel_label?: string;
+  /** Why the website refused, shown to staff verbatim */
+  website_cancel_detail?: string;
+  website_cancel_at?: string | null;
+  nothing_to_ship?: boolean;
   bin_label?: string | null;
   bin_kind?: 'shared' | 'carton' | null;
   /** True while picked stock is still sitting in the bin waiting to go back */

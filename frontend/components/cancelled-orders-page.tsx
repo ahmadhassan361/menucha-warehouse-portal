@@ -202,7 +202,35 @@ export function CancelledOrdersPage() {
                         ? "Cancelled in ShipStation"
                         : order.cancellation_source_label}
                     </Badge>
+
+                    {/* Whether the website knows. Until it does, the customer's
+                        order is still open there and still chargeable. */}
+                    {order.website_cancel_state === 'sent' && (
+                      <Badge variant="outline" className="border-emerald-500 text-emerald-700">
+                        Cancelled on website
+                      </Badge>
+                    )}
+                    {order.website_cancel_state === 'refused' && (
+                      <Badge className="bg-amber-600 hover:bg-amber-600">
+                        <AlertTriangle className="mr-1 h-3 w-3" />
+                        Cancel by hand in admin
+                      </Badge>
+                    )}
+                    {order.website_cancel_state === 'failed' && (
+                      <Badge variant="outline" className="border-slate-400 text-slate-600">
+                        Website not reached — will retry
+                      </Badge>
+                    )}
                   </div>
+
+                  {/* The website's own words for why it refused, e.g. "order
+                      has a personalized item; cancel it in admin". */}
+                  {order.website_cancel_state === 'refused' && order.website_cancel_detail && (
+                    <div className="rounded-md border border-amber-500 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                      <strong>Website could not cancel this:</strong>{' '}
+                      {order.website_cancel_detail}
+                    </div>
+                  )}
 
                   <div className="text-sm text-muted-foreground">
                     <p>Customer: {order.customer_name}</p>

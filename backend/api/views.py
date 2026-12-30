@@ -2511,6 +2511,18 @@ def cancelled_orders_list_view(request):
     elif restock == 'done':
         orders = orders.filter(restock_done_at__isnull=False)
 
+    # The website refused these and never will accept them - a person has to
+    # deal with each one in admin. The reason text says why.
+    website = request.query_params.get('website', '').strip()
+    if website == 'refused':
+        orders = orders.filter(website_cancel_state=Order.WEBSITE_CANCEL_REFUSED)
+    elif website == 'pending':
+        orders = orders.filter(website_cancel_state__in=[
+            Order.WEBSITE_CANCEL_NOT_NEEDED,
+            Order.WEBSITE_CANCEL_PENDING,
+            Order.WEBSITE_CANCEL_FAILED,
+        ])
+
     if search:
         orders = orders.filter(
             Q(number__icontains=search) | Q(customer_name__icontains=search)
@@ -2540,6 +2552,12 @@ def cancelled_orders_list_view(request):
             ),
             'nothing_to_ship': order.nothing_to_ship,
             'status': order.status,
+            # Whether the website has been told. A refusal needs a person -
+            # the website will never accept it on its own.
+            'website_cancel_state': order.website_cancel_state,
+            'website_cancel_label': order.get_website_cancel_state_display(),
+            'website_cancel_detail': order.website_cancel_detail,
+            'website_cancel_at': order.website_cancel_at,
             'bin_label': order.current_bin.label if order.current_bin else None,
             'bin_kind': order.current_bin.kind if order.current_bin else None,
             'restock_required': order.restock_required,
