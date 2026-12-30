@@ -298,6 +298,9 @@ WEBSITE_CANCEL_URL = config(
     'WEBSITE_CANCEL_URL',
     default='https://www.1800eichlers.com/api/picking/orders/{order_number}/cancel',
 )
+# Normally left empty. Capital C made the picking feed's own code double as
+# the cancel key, so it is taken from the end of the picking address unless
+# something is set here. Setting it splits the two apart again.
 WEBSITE_CANCEL_API_KEY = config('WEBSITE_CANCEL_API_KEY', default='')
 WEBSITE_CANCEL_TIMEOUT = config('WEBSITE_CANCEL_TIMEOUT', default=30, cast=int)
 # How many orders one sync may send. Keeps the first live run from firing

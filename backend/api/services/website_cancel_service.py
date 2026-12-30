@@ -27,6 +27,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from ..models import Order
+from .picking_key import extract as extract_picking_key
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +61,37 @@ class WebsiteCancelService:
     AUTH_STATUSES = (401, 403)
 
     @staticmethod
-    def is_configured() -> bool:
+    def api_key() -> str:
+        """
+        The key to send.
+
+        Capital C dropped the idea of a separate key: the picking feed's own
+        code now also authorises cancelling. So this falls back to the code at
+        the end of the picking address, which is already configured and in use.
+
+        An explicit WEBSITE_CANCEL_API_KEY still wins, so the two can be split
+        again later without a code change.
+        """
+        explicit = (getattr(settings, 'WEBSITE_CANCEL_API_KEY', '') or '').strip()
+        if explicit:
+            return explicit
+
+        # The live address is the one in the database; settings is the
+        # fallback the importer itself uses.
+        try:
+            from ..models import APIConfiguration
+            url = APIConfiguration.get_config().api_base_url
+        except Exception:  # noqa: BLE001 - config row may not exist yet
+            url = ''
+        return extract_picking_key(url) or extract_picking_key(
+            getattr(settings, 'EXTERNAL_API_URL', '')
+        )
+
+    @classmethod
+    def is_configured(cls) -> bool:
         return bool(
             getattr(settings, 'WEBSITE_CANCEL_ENABLED', False)
-            and getattr(settings, 'WEBSITE_CANCEL_API_KEY', '')
+            and cls.api_key()
             and getattr(settings, 'WEBSITE_CANCEL_URL', '')
         )
 
@@ -166,7 +194,7 @@ class WebsiteCancelService:
                 url,
                 json=body,
                 headers={
-                    'Authorization': f"Bearer {settings.WEBSITE_CANCEL_API_KEY}",
+                    'Authorization': f"Bearer {cls.api_key()}",
                     'Content-Type': 'application/json',
                     'Accept': 'application/json',
                 },

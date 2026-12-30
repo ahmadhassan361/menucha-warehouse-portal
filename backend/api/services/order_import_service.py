@@ -3,6 +3,7 @@ import logging
 from django.db import transaction
 from django.utils import timezone
 from typing import Dict, List, Any, Tuple
+from .picking_key import redact
 from ..models import Product, Order, OrderItem, APIConfiguration, SyncLog
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,9 @@ class OrderImportService:
             config = APIConfiguration.get_config()
             api_url = config.api_base_url
             
-            logger.info(f"Starting order sync from {api_url}")
+            # Redacted: the code at the end of this address can now cancel
+            # orders and refund cards, and this line ran every ten minutes.
+            logger.info(f"Starting order sync from {redact(api_url)}")
             
             # Fetch data from external API
             response = requests.get(api_url, timeout=120)
@@ -92,7 +95,10 @@ class OrderImportService:
             return True, message, self.stats
             
         except requests.RequestException as e:
-            error_msg = f"API request failed: {str(e)}"
+            # requests puts the full URL in its exception text, and this
+            # message is stored on APIConfiguration and SyncLog - both of
+            # which are served to the admin screen.
+            error_msg = f"API request failed: {redact(str(e))}"
             logger.error(error_msg)
             self._handle_sync_error(error_msg)
             return False, error_msg, self.stats

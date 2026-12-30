@@ -57,9 +57,16 @@ class Command(BaseCommand):
             f"{'' if on else '  <- nothing will be sent'}"
         )
         self.stdout.write(f"  url     : {getattr(settings, 'WEBSITE_CANCEL_URL', '')}")
-        self.stdout.write(
-            f"  key     : {'set' if getattr(settings, 'WEBSITE_CANCEL_API_KEY', '') else 'MISSING'}"
-        )
+        key = WebsiteCancelService.api_key()
+        explicit = bool((getattr(settings, 'WEBSITE_CANCEL_API_KEY', '') or '').strip())
+        if not key:
+            where = 'MISSING'
+        elif explicit:
+            where = 'set explicitly'
+        else:
+            where = 'from the picking address'
+        # Never the key itself - it can refund cards now.
+        self.stdout.write(f"  key     : {where}{f' (ends ...{key[-4:]})' if key else ''}")
         self.stdout.write(f"  backlog : cancelled before {cutoff} -> notify=false")
         if cutoff == '(not set)':
             self.stdout.write(self.style.WARNING(
