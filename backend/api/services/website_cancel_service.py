@@ -56,6 +56,24 @@ class WebsiteCancelService:
     # 409 and 404 mean the website will never accept this order. Retrying
     # cannot change the answer and only burns the endpoint.
     FINAL_STATUSES = (404, 409)
+
+    # Not every refusal needs a human. The website declines both for "this is
+    # already finished" reasons and for "somebody must do this by hand in
+    # admin" reasons, and treating them alike would bury the handful that
+    # matter under a pile that nobody should touch.
+    #
+    # Phrases that mean the order is already settled - no money is owed, no
+    # action is needed, we just stop asking.
+    SETTLED_PHRASES = (
+        'returned',
+        'already shipped',
+        'already has a refund',
+        'refund or a return',
+        'picked up',
+        'accepted',
+        'intransit',
+        'in transit',
+    )
     # 401 is a configuration fault, not an order fault. It is not the order's
     # problem, so the order is left pending rather than blamed.
     AUTH_STATUSES = (401, 403)
@@ -254,10 +272,19 @@ class WebsiteCancelService:
             )
 
         if status in cls.FINAL_STATUSES:
+            text = detail or ('Order not found on the website' if status == 404
+                              else 'Website will not cancel this order')
+            lowered = text.lower()
+            if any(phrase in lowered for phrase in cls.SETTLED_PHRASES):
+                # Already finished on the website. Nothing is owed and nobody
+                # needs to act, so this counts as done rather than as a job.
+                return WebsiteCancelResult(
+                    Order.WEBSITE_CANCEL_SENT,
+                    f"Already settled on the website: {text}",
+                    already=True, http_status=status, payload=payload,
+                )
             return WebsiteCancelResult(
-                Order.WEBSITE_CANCEL_REFUSED,
-                detail or ('Order not found on the website' if status == 404
-                           else 'Website will not cancel this order'),
+                Order.WEBSITE_CANCEL_REFUSED, text,
                 http_status=status, payload=payload,
             )
 
