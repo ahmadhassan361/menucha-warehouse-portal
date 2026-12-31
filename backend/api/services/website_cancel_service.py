@@ -88,11 +88,23 @@ class WebsiteCancelService:
         )
 
     @classmethod
+    def has_credentials(cls) -> bool:
+        """
+        Enough to make a call: a key and somewhere to send it.
+
+        Deliberately separate from the on/off switch. The switch exists to
+        stop the SYNC firing cancellations on its own; it is not meant to stop
+        an operator who has deliberately typed `--test 556697`, which is the
+        one approved manual test the client asked for.
+        """
+        return bool(cls.api_key() and getattr(settings, 'WEBSITE_CANCEL_URL', ''))
+
+    @classmethod
     def is_configured(cls) -> bool:
+        """Ready AND switched on - what the automatic sweep requires."""
         return bool(
             getattr(settings, 'WEBSITE_CANCEL_ENABLED', False)
-            and cls.api_key()
-            and getattr(settings, 'WEBSITE_CANCEL_URL', '')
+            and cls.has_credentials()
         )
 
     @staticmethod
@@ -160,10 +172,13 @@ class WebsiteCancelService:
         `notify` defaults to the backlog rule. Pass True or False to override,
         or None to leave the field out entirely.
         """
-        if not cls.is_configured():
+        # Only credentials are required here, not the switch: a single order
+        # sent by hand is the client's approved test, and it has to be
+        # possible before the switch is turned on for everything.
+        if not cls.has_credentials():
             return WebsiteCancelResult(
                 Order.WEBSITE_CANCEL_PENDING,
-                'Website cancel is not switched on',
+                'No cancel key or URL configured',
             )
 
         if notify == '__auto__':

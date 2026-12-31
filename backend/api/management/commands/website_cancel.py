@@ -122,6 +122,13 @@ class Command(BaseCommand):
         self.stdout.write(f"  cancelled at  : {order.cancelled_at}")
         self.stdout.write(f"  notify        : {'omitted (normal email)' if notify is None else notify}")
         self.stdout.write(f"  url           : {WebsiteCancelService.url_for(number)}")
+
+        if not opts['dry_run'] and not WebsiteCancelService.is_configured():
+            # The switch being off stops the automatic sweep. It does not stop
+            # this, and the operator should know that before pressing enter.
+            self.stdout.write(self.style.WARNING(
+                "\n  The sweep is still switched OFF - only this one order will be sent."
+            ))
         self.stdout.write("")
 
         result = WebsiteCancelService.cancel_order(
@@ -132,6 +139,15 @@ class Command(BaseCommand):
         self.stdout.write(f"  state   : {result.state or 'not needed'}")
         self.stdout.write(f"  detail  : {result.detail or '-'}")
         self.stdout.write(f"  payload : {result.payload}")
+
+        if opts['dry_run']:
+            import json as _json
+            self.stdout.write("\n  This is exactly what would be sent:\n")
+            self.stdout.write(f"    POST {WebsiteCancelService.url_for(number)}")
+            self.stdout.write("    Authorization: Bearer <the picking code>")
+            self.stdout.write("    Content-Type: application/json\n")
+            for line in _json.dumps(result.payload, indent=2).splitlines():
+                self.stdout.write(f"    {line}")
 
         if opts['dry_run']:
             self.stdout.write(self.style.WARNING("\nDRY RUN - nothing was sent"))
